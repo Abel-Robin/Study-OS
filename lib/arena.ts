@@ -1,0 +1,238 @@
+import "server-only";
+
+import { randomUUID } from "node:crypto";
+import {
+  DAILY_XP_CAP,
+  grantStars,
+  levelProgress,
+  streakMultiplier,
+  xpEarnedToday,
+  type LevelProgress,
+} from "./award-service";
+import { db } from "./db";
+import { addDays, startOfDay, toDateKey, toDateTime } from "./quests";
+
+/** The seven day reward cycle: 5, 5, 10, 10, 15, 15, 30 stars. */
+export const DAILY_REWARD_STARS: readonly number[] = [5, 5, 10, 10, 15, 15, 30] as const;
+
+export const REWARD_CYCLE_LENGTH = DAILY_REWARD_STARS.length;
+
+export type RewardDayState = "claimed" | "today" | "upcoming";
+
+export interface RewardDay {
+  day: number;
+  stars: number;
+  state: RewardDayState;
+}
+
+export interface DailyRewardView {
+  days: RewardDay[];
+  cycleDay: number;
+  claimable: boolean;
+  stars: number;
+}
+
+interface ClaimRow {
+  claim_date: string;
+  cycle_day: number;
+}
+
+/**
+ * Position in the seven day cycle. A claim today wins; otherwise the cycle
+ * continues from yesterday's claim and restarts at day one after a gap.
+ */
+export function getDailyReward(studentId: string, now: Date = new Date()): DailyRewardView {
+  const today = toDateKey(startOfDay(now));
+  const yesterday = toDateKey(addDays(startOfDay(now), -1));
+
+  const rows = db
+    .prepare(
+      "SELECT claim_date, cycle_day FROM daily_claims WHERE student_id = ? ORDER BY claim_date DESC",
+    )
+    .all(studentId) as ClaimRow[];
+
+  const todayRow = rows.find((row) => row.claim_date === today);
+  const yesterdayRow = rows.find((row) => row.claim_date === yesterday);
+
+  const cycleDay = todayRow
+    ? todayRow.cycle_day
+    : yesterdayRow
+      ? (yesterdayRow.cycle_day % REWARD_CYCLE_LENGTH) + 1
+      : 1;
+
+  const days: RewardDay[] = DAILY_REWARD_STARS.map((stars, index) => {
+    const day = index + 1;
+    const state: RewardDayState =
+      day < cycleDay ? "claimed" : day === cycleDay ? (todayRow ? "claimed" : "today") : "upcoming";
+    return { day, stars, state };
+  });
+
+  return {
+    days,
+    cycleDay,
+    claimable: !todayRow,
+    stars: DAILY_REWARD_STARS[cycleDay - 1] ?? DAILY_REWARD_STARS[0],
+  };
+}
+
+export interface DailyClaimResult {
+  stars: number;
+  cycleDay: number;
+}
+
+/**
+ * Claims today's reward once. The unique (student_id, claim_date) index makes
+ * a repeated click a no-op, so stars can never be paid twice in a day.
+ */
+export function claimDailyReward(
+  studentId: string,
+  now: Date = new Date(),
+): DailyClaimResult | null {
+  const run = db.transaction((): DailyClaimResult | null => {
+    const view = getDailyReward(studentId, now);
+    if (!view.claimable) return null;
+
+    const claim = db
+      .prepare(
+        `INSERT OR IGNORE INTO daily_claims
+           (id, student_id, claim_date, cycle_day, stars, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        randomUUID(),
+        studentId,
+        toDateKey(startOfDay(now)),
+        view.cycleDay,
+        view.stars,
+        toDateTime(now),
+      );
+
+    if (claim.changes === 0) return null;
+
+    grantStars(studentId, view.stars);
+    return { stars: view.stars, cycleDay: view.cycleDay };
+  });
+
+  return run();
+}
+
+export interface ActivityDay {
+  date: string;
+  label: string;
+  minutes: number;
+}
+
+export interface ArenaSheet {
+  id: string;
+  subject: string;
+  title: string;
+  done: number;
+  total: number;
+}
+
+export interface ArenaOverview {
+  progress: LevelProgress;
+  prestige: number;
+  streak: number;
+  longestStreak: number;
+  stars: number;
+  multiplier: number;
+  todayXp: number;
+  dailyCap: number;
+  focus: { minutes: number; sessions: number };
+  activity: ActivityDay[];
+  sheets: ArenaSheet[];
+  reward: DailyRewardView;
+}
+
+const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+/** Everything the Arena Home screen renders, all of it read from real rows. */
+export function getArenaOverview(studentId: string, now: Date = new Date()): ArenaOverview | null {
+  const student = db
+    .prepare(
+      "SELECT xp, streak, longest_streak, stars_balance, prestige_count FROM students WHERE id = ?",
+    )
+    .get(studentId) as
+    | {
+        xp: number;
+        streak: number;
+        longest_streak: number;
+        stars_balance: number;
+        prestige_count: number;
+      }
+    | undefined;
+
+  if (!student) return null;
+
+  const dayStart = startOfDay(now);
+  const dayEnd = addDays(dayStart, 1);
+
+  const todayFocus = db
+    .prepare(
+      `SELECT COALESCE(SUM(minutes), 0) AS minutes, COUNT(*) AS sessions
+         FROM focus_sessions
+        WHERE student_id = ? AND started_at >= ? AND started_at < ?`,
+    )
+    .get(studentId, toDateTime(dayStart), toDateTime(dayEnd)) as {
+    minutes: number;
+    sessions: number;
+  };
+
+  const weekStart = addDays(dayStart, -6);
+  const focusRows = db
+    .prepare(
+      `SELECT substr(started_at, 1, 10) AS day, SUM(minutes) AS minutes
+         FROM focus_sessions
+        WHERE student_id = ? AND started_at >= ? AND started_at < ?
+        GROUP BY day`,
+    )
+    .all(studentId, toDateTime(weekStart), toDateTime(dayEnd)) as {
+    day: string;
+    minutes: number;
+  }[];
+
+  const minutesByDay = new Map(focusRows.map((row) => [row.day, row.minutes]));
+  const activity: ActivityDay[] = Array.from({ length: 7 }, (_, index) => {
+    const date = addDays(weekStart, index);
+    const key = toDateKey(date);
+    return {
+      date: key,
+      label: WEEKDAY_LABELS[date.getDay()],
+      minutes: minutesByDay.get(key) ?? 0,
+    };
+  });
+
+  const sheets = db
+    .prepare(
+      `SELECT s.id, s.subject, s.title,
+              COUNT(t.id) AS total,
+              COALESCE(SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END), 0) AS done
+         FROM sheets s
+         LEFT JOIN topics t ON t.sheet_id = s.id
+        WHERE s.student_id = ?
+        GROUP BY s.id
+        ORDER BY s.created_at DESC`,
+    )
+    .all(studentId) as ArenaSheet[];
+
+  return {
+    progress: levelProgress(student.xp),
+    prestige: student.prestige_count,
+    streak: student.streak,
+    longestStreak: student.longest_streak,
+    stars: student.stars_balance,
+    multiplier: streakMultiplier(student.streak),
+    todayXp: xpEarnedToday(studentId, now),
+    dailyCap: DAILY_XP_CAP,
+    focus: { minutes: todayFocus.minutes, sessions: todayFocus.sessions },
+    activity,
+    sheets,
+    reward: getDailyReward(studentId, now),
+  };
+}
+
+/** The single source of the in-app dot: a daily reward waiting to be claimed. */
+export function hasArenaNudge(studentId: string, now: Date = new Date()): boolean {
+  return getDailyReward(studentId, now).claimable;
+}

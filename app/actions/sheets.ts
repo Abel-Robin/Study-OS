@@ -82,6 +82,25 @@ export async function updateTopicStatusAction(formData: FormData): Promise<void>
   revalidatePath("/");
 }
 
+/**
+ * Removes a whole sheet once the exam is over. Topics, its boss and any stars
+ * it earned as a trophy go with it through the schema's cascades; the XP it
+ * already paid out stays on the ledger.
+ */
+export async function deleteSheetAction(formData: FormData): Promise<void> {
+  const student = await currentStudent();
+  if (!student) return;
+
+  const sheetId = String(formData.get("sheetId") ?? "");
+  if (!sheetId) return;
+
+  db.prepare("DELETE FROM sheets WHERE id = ? AND student_id = ?").run(sheetId, student.id);
+
+  revalidatePath("/");
+  revalidatePath("/sheets");
+  revalidatePath("/arena");
+}
+
 export async function deleteTopicAction(formData: FormData): Promise<void> {
   const student = await currentStudent();
   if (!student) return;

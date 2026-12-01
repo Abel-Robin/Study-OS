@@ -1,5 +1,6 @@
 import {
   addTopicAction,
+  deleteSheetAction,
   deleteTopicAction,
   updateTopicStatusAction,
 } from "@/app/actions/sheets";
@@ -142,6 +143,28 @@ export function SheetCard({
           Add
         </button>
       </form>
+
+      <details className="mt-3 rounded-2xl border border-white/10 bg-ink-900/40">
+        <summary className="cursor-pointer list-none px-3 py-2 text-xs text-white/40 transition hover:text-white/70">
+          Done with this sheet?
+        </summary>
+        <div className="border-t border-white/10 p-3">
+          <p className="text-xs leading-relaxed text-white/50">
+            Removing &ldquo;{sheet.title}&rdquo; also removes its {topics.length} topic
+            {topics.length === 1 ? "" : "s"} and any trophy it earned. XP you already banked
+            stays. This can&rsquo;t be undone.
+          </p>
+          <form action={deleteSheetAction} className="mt-3">
+            <input type="hidden" name="sheetId" value={sheet.id} />
+            <button
+              type="submit"
+              className="rounded-xl border border-rose-400/30 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-400/10"
+            >
+              Delete sheet
+            </button>
+          </form>
+        </div>
+      </details>
     </article>
   );
 }

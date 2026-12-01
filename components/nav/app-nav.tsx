@@ -32,9 +32,22 @@ function SidebarLink({ link }: { link: NavLink }) {
   );
 }
 
-export function AppNav({ hasNudge = false }: { hasNudge?: boolean }) {
+export function AppNav({
+  hasNudge = false,
+  hideGame = false,
+}: {
+  hasNudge?: boolean;
+  hideGame?: boolean;
+}) {
   const pathname = usePathname();
   const [moreOpen, setMoreOpen] = useState(false);
+
+  // "Hide game elements" removes the Arena from both navigation surfaces.
+  const visible = (links: readonly NavLink[]) =>
+    hideGame ? links.filter((link) => link.href !== "/arena") : links;
+  const sidebarLinks = visible(SIDEBAR_LINKS);
+  const mobileLinks = visible(MOBILE_LINKS);
+  const showNudge = hasNudge && !hideGame;
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -58,7 +71,7 @@ export function AppNav({ hasNudge = false }: { hasNudge?: boolean }) {
         </Link>
 
         <nav aria-label="Main" className="mt-8 flex flex-1 flex-col gap-1">
-          {SIDEBAR_LINKS.map((link) => (
+          {sidebarLinks.map((link) => (
             <SidebarLink key={link.href} link={link} />
           ))}
         </nav>
@@ -75,7 +88,7 @@ export function AppNav({ hasNudge = false }: { hasNudge?: boolean }) {
         className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-ink-950/95 backdrop-blur md:hidden"
       >
         <ul className="mx-auto flex max-w-lg items-stretch">
-          {MOBILE_LINKS.map((link) => {
+          {mobileLinks.map((link) => {
             const active = isActivePath(pathname, link.href);
             return (
               <li key={link.href} className="flex-1">
@@ -89,7 +102,7 @@ export function AppNav({ hasNudge = false }: { hasNudge?: boolean }) {
                 >
                   <span className="relative">
                     <NavIcon name={link.icon} className="size-[1.15rem]" />
-                    {link.href === "/arena" && hasNudge && (
+                    {link.href === "/arena" && showNudge && (
                       <span
                         aria-hidden="true"
                         className="absolute -right-1.5 -top-0.5 size-1.5 rounded-full bg-ember-400"

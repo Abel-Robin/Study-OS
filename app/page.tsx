@@ -112,6 +112,7 @@ export default async function DashboardPage() {
     return <Welcome />;
   }
 
+  const hideGame = student.hide_game === 1;
   const progress = levelProgress(student.xp);
   const todayXp = xpEarnedToday(student.id);
   const multiplier = streakMultiplier(student.streak);
@@ -149,12 +150,14 @@ export default async function DashboardPage() {
           <h1 className="mt-2 font-display text-3xl text-white sm:text-4xl">
             {student.display_name}&rsquo;s desk
           </h1>
-          <p className="mt-2 text-sm text-white/50">
-            Level {progress.level} · {progress.rank}
-            {progress.xpToNextLevel > 0
-              ? ` · ${progress.xpToNextLevel} XP to level ${progress.level + 1}`
-              : " · max level"}
-          </p>
+          {!hideGame && (
+            <p className="mt-2 text-sm text-white/50">
+              Level {progress.level} · {progress.rank}
+              {progress.xpToNextLevel > 0
+                ? ` · ${progress.xpToNextLevel} XP to level ${progress.level + 1}`
+                : " · max level"}
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <Link
@@ -174,6 +177,8 @@ export default async function DashboardPage() {
         </div>
       </header>
 
+      {!hideGame && (
+        <>
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label="Level"
@@ -217,6 +222,8 @@ export default async function DashboardPage() {
           />
         </div>
       </section>
+        </>
+      )}
 
       <section>
         <div className="flex flex-wrap items-end justify-between gap-3">

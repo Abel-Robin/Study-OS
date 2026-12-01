@@ -35,8 +35,9 @@ export default async function SettingsPage() {
                 Hide game elements
               </span>
               <span className="mt-1 block text-xs leading-relaxed text-white/50">
-                Removes the Arena tab and every game surface. Sheets, topics, focus sessions and
-                your streak keep working exactly as before.
+                Removes the Arena tab, its sub-tabs and every level, XP and star surface. Sheets,
+                topics and focus sessions keep working exactly as before — nothing is lost, and
+                switching this back off restores everything.
               </span>
             </span>
           </label>

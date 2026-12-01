@@ -23,6 +23,7 @@ export const SIDEBAR_LINKS: readonly NavLink[] = [
   { href: "/groups", label: "Groups", icon: "groups" },
   { href: "/chat", label: "Chat", icon: "chat" },
   { href: "/focus", label: "Focus", icon: "focus" },
+  { href: "/arena", label: "Arena", icon: "arena" },
 ];
 
 /** The mobile bottom bar keeps exactly five slots; the last one opens More. */
@@ -30,6 +31,7 @@ export const MOBILE_LINKS: readonly NavLink[] = [
   { href: "/", label: "Dashboard", icon: "dashboard" },
   { href: "/sheets", label: "Sheets", icon: "sheets" },
   { href: "/groups", label: "Groups", icon: "groups" },
+  { href: "/arena", label: "Arena", icon: "arena" },
 ];
 
 /** Everything that is not a bottom-bar destination lives behind More on mobile. */
