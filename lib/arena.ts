@@ -9,6 +9,7 @@ import {
   xpEarnedToday,
   type LevelProgress,
 } from "./award-service";
+import { countClaimableQuests } from "./arena-quests";
 import { db } from "./db";
 import { addDays, startOfDay, toDateKey, toDateTime } from "./quests";
 
@@ -232,7 +233,11 @@ export function getArenaOverview(studentId: string, now: Date = new Date()): Are
   };
 }
 
-/** The single source of the in-app dot: a daily reward waiting to be claimed. */
+/**
+ * The single source of the in-app dot: a daily reward or a finished quest
+ * waiting to be claimed. Nothing else nudges.
+ */
 export function hasArenaNudge(studentId: string, now: Date = new Date()): boolean {
-  return getDailyReward(studentId, now).claimable;
+  if (getDailyReward(studentId, now).claimable) return true;
+  return countClaimableQuests(studentId, now) > 0;
 }

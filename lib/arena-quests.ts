@@ -1,0 +1,417 @@
+import "server-only";
+
+import { grantStarsEntry, grantXP } from "./award-service";
+import { db } from "./db";
+import { periodBounds, questPeriodLabel, startOfDay, toDateKey, toDateTime } from "./quests";
+import type { QuestDifficulty } from "./types";
+
+export const DAILY_QUEST_XP = 20;
+export const DAILY_QUEST_STARS = 5;
+export const WEEKLY_QUEST_XP = 75;
+export const WEEKLY_QUEST_STARS = 20;
+
+export type ArenaQuestKind = "daily" | "weekly";
+
+type QuestMetric =
+  | "sessions"
+  | "minutes"
+  | "focusDays"
+  | "topicsDone"
+  | "topicsStarted"
+  | "sheetsTouched"
+  | "sheetsCompleted";
+
+const METRICS: readonly QuestMetric[] = [
+  "sessions",
+  "minutes",
+  "focusDays",
+  "topicsDone",
+  "topicsStarted",
+  "sheetsTouched",
+  "sheetsCompleted",
+];
+
+interface PoolQuest {
+  difficulty: QuestDifficulty;
+  description: string;
+  target: number;
+  metric: QuestMetric;
+}
+
+/**
+ * The twelve daily quests. Three are drawn per day, one from each difficulty
+ * band, so the same date always gives the same three for everyone.
+ */
+export const DAILY_QUEST_POOL: readonly PoolQuest[] = [
+  { difficulty: "easy", description: "Start one focus session", target: 1, metric: "sessions" },
+  { difficulty: "easy", description: "Study for 10 focused minutes", target: 10, metric: "minutes" },
+  { difficulty: "easy", description: "Move one topic out of not started", target: 1, metric: "topicsStarted" },
+  { difficulty: "easy", description: "Finish one topic", target: 1, metric: "topicsDone" },
+  { difficulty: "medium", description: "Finish two focus sessions", target: 2, metric: "sessions" },
+  { difficulty: "medium", description: "Study for 25 focused minutes", target: 25, metric: "minutes" },
+  { difficulty: "medium", description: "Finish three topics", target: 3, metric: "topicsDone" },
+  { difficulty: "medium", description: "Touch two different sheets", target: 2, metric: "sheetsTouched" },
+  { difficulty: "stretch", description: "Finish three focus sessions", target: 3, metric: "sessions" },
+  { difficulty: "stretch", description: "Study for 50 focused minutes", target: 50, metric: "minutes" },
+  { difficulty: "stretch", description: "Finish four topics", target: 4, metric: "topicsDone" },
+  { difficulty: "stretch", description: "Finish a whole sheet", target: 1, metric: "sheetsCompleted" },
+] as const;
+
+/** The same three weeklies every week; nothing rotates and nothing expires red. */
+export const WEEKLY_QUEST_POOL: readonly PoolQuest[] = [
+  { difficulty: "easy", description: "Study on four different days", target: 4, metric: "focusDays" },
+  { difficulty: "medium", description: "Finish eight focus sessions", target: 8, metric: "sessions" },
+  { difficulty: "stretch", description: "Finish a whole sheet", target: 1, metric: "sheetsCompleted" },
+] as const;
+
+const QUEST_TABLES: Record<ArenaQuestKind, string> = {
+  daily: "daily_quests",
+  weekly: "weekly_quests",
+};
+
+const DIFFICULTIES: readonly QuestDifficulty[] = ["easy", "medium", "stretch"];
+
+function hashValue(value: string): number {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+/** The three quests for a date: one easy, one medium, one stretch, always the same. */
+export function dailyQuestsFor(dateKey: string): PoolQuest[] {
+  return DIFFICULTIES.map((difficulty) => {
+    const band = DAILY_QUEST_POOL.filter((quest) => quest.difficulty === difficulty);
+    return band[hashValue(`${dateKey}:${difficulty}`) % band.length];
+  });
+}
+
+function questKey(quest: PoolQuest): string {
+  return `${quest.metric}:${quest.target}`;
+}
+
+function metricFor(questKeyValue: string): QuestMetric | null {
+  const [metric] = questKeyValue.split(":");
+  return METRICS.includes(metric as QuestMetric) ? (metric as QuestMetric) : null;
+}
+
+function metricValue(
+  studentId: string,
+  metric: QuestMetric,
+  start: string,
+  end: string,
+): number {
+  switch (metric) {
+    case "sessions": {
+      const row = db
+        .prepare(
+          "SELECT COUNT(*) AS total FROM focus_sessions WHERE student_id = ? AND started_at >= ? AND started_at < ?",
+        )
+        .get(studentId, start, end) as { total: number };
+      return row.total;
+    }
+    case "minutes": {
+      const row = db
+        .prepare(
+          "SELECT COALESCE(SUM(minutes), 0) AS total FROM focus_sessions WHERE student_id = ? AND started_at >= ? AND started_at < ?",
+        )
+        .get(studentId, start, end) as { total: number };
+      return row.total;
+    }
+    case "focusDays": {
+      const row = db
+        .prepare(
+          "SELECT COUNT(DISTINCT substr(started_at, 1, 10)) AS total FROM focus_sessions WHERE student_id = ? AND started_at >= ? AND started_at < ?",
+        )
+        .get(studentId, start, end) as { total: number };
+      return row.total;
+    }
+    case "topicsDone":
+    case "topicsStarted": {
+      const condition = metric === "topicsDone" ? "t.status = 'done'" : "t.status <> 'not_started'";
+      const row = db
+        .prepare(
+          `SELECT COUNT(*) AS total
+             FROM topics t
+             JOIN sheets s ON s.id = t.sheet_id
+            WHERE s.student_id = ? AND ${condition}
+              AND t.updated_at >= ? AND t.updated_at < ?`,
+        )
+        .get(studentId, start, end) as { total: number };
+      return row.total;
+    }
+    case "sheetsTouched": {
+      const row = db
+        .prepare(
+          `SELECT COUNT(DISTINCT t.sheet_id) AS total
+             FROM topics t
+             JOIN sheets s ON s.id = t.sheet_id
+            WHERE s.student_id = ? AND t.updated_at >= ? AND t.updated_at < ?`,
+        )
+        .get(studentId, start, end) as { total: number };
+      return row.total;
+    }
+    case "sheetsCompleted": {
+      const row = db
+        .prepare(
+          `SELECT COUNT(*) AS total
+             FROM sheets s
+            WHERE s.student_id = ?
+              AND EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id)
+              AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id AND t.status <> 'done')
+              AND (SELECT MAX(t.updated_at) FROM topics t WHERE t.sheet_id = s.id) >= ?
+              AND (SELECT MAX(t.updated_at) FROM topics t WHERE t.sheet_id = s.id) < ?`,
+        )
+        .get(studentId, start, end) as { total: number };
+      return row.total;
+    }
+  }
+}
+
+interface QuestRow {
+  id: string;
+  difficulty: QuestDifficulty;
+  description: string;
+  target: number;
+  reward_xp: number;
+  reward_stars: number;
+  completed: number;
+  completed_at: string | null;
+  period_start: string;
+  period_end: string;
+  quest_key: string;
+}
+
+/**
+ * Writes this period's three dailies and three weeklies if they are missing.
+ * Rows without a `quest_key` are the old fixed quests: they are left exactly
+ * as they are and never counted as this period's board.
+ */
+export function ensureArenaQuests(studentId: string, now: Date = new Date()): void {
+  const run = db.transaction(() => {
+    const insert = db.prepare(
+      `INSERT OR IGNORE INTO daily_quests
+         (id, student_id, difficulty, description, target, reward_xp, reward_stars,
+          completed, completed_at, period_start, period_end, quest_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`,
+    );
+
+    const bounds = periodBounds("daily", now);
+    const dailyExisting = db
+      .prepare(
+        `SELECT COUNT(*) AS total FROM daily_quests
+          WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL`,
+      )
+      .get(studentId, bounds.start) as { total: number };
+
+    if (dailyExisting.total === 0) {
+      for (const quest of dailyQuestsFor(toDateKey(startOfDay(now)))) {
+        insert.run(
+          `${studentId}:daily:${bounds.startDate}:${quest.metric}:${quest.target}`,
+          studentId,
+          quest.difficulty,
+          quest.description,
+          quest.target,
+          DAILY_QUEST_XP,
+          DAILY_QUEST_STARS,
+          bounds.start,
+          bounds.end,
+          questKey(quest),
+        );
+      }
+    }
+
+    const weeklyBounds = periodBounds("weekly", now);
+    const weeklyExisting = db
+      .prepare(
+        `SELECT COUNT(*) AS total FROM weekly_quests
+          WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL`,
+      )
+      .get(studentId, weeklyBounds.start) as { total: number };
+
+    if (weeklyExisting.total === 0) {
+      const insertWeekly = db.prepare(
+        `INSERT OR IGNORE INTO weekly_quests
+           (id, student_id, difficulty, description, target, reward_xp, reward_stars,
+            completed, completed_at, period_start, period_end, quest_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`,
+      );
+      for (const quest of WEEKLY_QUEST_POOL) {
+        insertWeekly.run(
+          `${studentId}:weekly:${weeklyBounds.startDate}:${quest.metric}:${quest.target}`,
+          studentId,
+          quest.difficulty,
+          quest.description,
+          quest.target,
+          WEEKLY_QUEST_XP,
+          WEEKLY_QUEST_STARS,
+          weeklyBounds.start,
+          weeklyBounds.end,
+          questKey(quest),
+        );
+      }
+    }
+  });
+
+  run();
+}
+
+export interface ArenaQuest {
+  id: string;
+  kind: ArenaQuestKind;
+  difficulty: QuestDifficulty;
+  description: string;
+  target: number;
+  progress: number;
+  rewardXp: number;
+  rewardStars: number;
+  completed: boolean;
+  claimable: boolean;
+}
+
+export interface ArenaQuestBoard {
+  daily: ArenaQuest[];
+  weekly: ArenaQuest[];
+  dailyLabel: string;
+  weeklyLabel: string;
+}
+
+function readQuests(
+  studentId: string,
+  kind: ArenaQuestKind,
+  now: Date,
+): ArenaQuest[] {
+  const bounds = periodBounds(kind, now);
+  const table = QUEST_TABLES[kind];
+
+  const rows = db
+    .prepare(
+      `SELECT id, difficulty, description, target, reward_xp, reward_stars, completed,
+              completed_at, period_start, period_end, quest_key
+         FROM ${table}
+        WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL
+        ORDER BY CASE difficulty WHEN 'easy' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END`,
+    )
+    .all(studentId, bounds.start) as QuestRow[];
+
+  const cache = new Map<QuestMetric, number>();
+
+  return rows.map((row) => {
+    const metric = metricFor(row.quest_key);
+    let progress = 0;
+    if (metric) {
+      const cached = cache.get(metric);
+      if (cached !== undefined) {
+        progress = cached;
+      } else {
+        progress = metricValue(studentId, metric, row.period_start, row.period_end);
+        cache.set(metric, progress);
+      }
+    }
+
+    const clamped = Math.min(progress, row.target);
+    const completed = row.completed === 1;
+
+    return {
+      id: row.id,
+      kind,
+      difficulty: row.difficulty,
+      description: row.description,
+      target: row.target,
+      progress: clamped,
+      rewardXp: row.reward_xp,
+      rewardStars: row.reward_stars,
+      completed,
+      claimable: !completed && progress >= row.target,
+    };
+  });
+}
+
+/** This period's board: three dailies from the pool, three fixed weeklies. */
+export function getArenaQuestBoard(
+  studentId: string,
+  now: Date = new Date(),
+): ArenaQuestBoard {
+  ensureArenaQuests(studentId, now);
+
+  return {
+    daily: readQuests(studentId, "daily", now),
+    weekly: readQuests(studentId, "weekly", now),
+    dailyLabel: questPeriodLabel("daily", now),
+    weeklyLabel: questPeriodLabel("weekly", now),
+  };
+}
+
+export function countClaimableQuests(studentId: string, now: Date = new Date()): number {
+  const board = getArenaQuestBoard(studentId, now);
+  return [...board.daily, ...board.weekly].filter((quest) => quest.claimable).length;
+}
+
+export interface ClaimQuestResult {
+  ok: boolean;
+  reason: string | null;
+  xp: number;
+  stars: number;
+}
+
+/**
+ * Pays a finished quest exactly once. The claim is guarded by `completed = 0`
+ * and the row must carry a `quest_key`, so the old fixed quests are inert.
+ */
+export function claimArenaQuest(
+  studentId: string,
+  kind: ArenaQuestKind,
+  questId: string,
+  now: Date = new Date(),
+): ClaimQuestResult {
+  const table = QUEST_TABLES[kind];
+  if (!table) return { ok: false, reason: "Unknown quest type.", xp: 0, stars: 0 };
+
+  const run = db.transaction((): ClaimQuestResult => {
+    const row = db
+      .prepare(
+        `SELECT id, target, reward_xp, reward_stars, completed, period_start, period_end, quest_key
+           FROM ${table}
+          WHERE id = ? AND student_id = ? AND completed = 0 AND quest_key IS NOT NULL`,
+      )
+      .get(questId, studentId) as
+      | {
+          id: string;
+          target: number;
+          reward_xp: number;
+          reward_stars: number;
+          completed: number;
+          period_start: string;
+          period_end: string;
+          quest_key: string;
+        }
+      | undefined;
+
+    if (!row) return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0 };
+
+    const metric = metricFor(row.quest_key);
+    if (!metric) return { ok: false, reason: "That quest is not one of today's.", xp: 0, stars: 0 };
+
+    const progress = metricValue(studentId, metric, row.period_start, row.period_end);
+    if (progress < row.target) {
+      return { ok: false, reason: "That quest is not finished yet.", xp: 0, stars: 0 };
+    }
+
+    const claim = db
+      .prepare(`UPDATE ${table} SET completed = 1, completed_at = ? WHERE id = ? AND completed = 0`)
+      .run(toDateTime(now), row.id);
+
+    if (claim.changes === 0) {
+      return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0 };
+    }
+
+    const grant = grantXP(studentId, row.reward_xp, `quest:${kind}`, now);
+    grantStarsEntry(studentId, row.reward_stars, `quest:${kind}`, kind, row.id, now);
+
+    return { ok: true, reason: null, xp: grant.granted, stars: row.reward_stars };
+  });
+
+  return run();
+}

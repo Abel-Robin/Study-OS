@@ -140,12 +140,19 @@ export function syncBosses(
           .run(toDateTime(now), bossId);
 
         if (claim.changes > 0) {
-          grantXP(studentId, BOSS_XP_REWARD, "boss_defeat", now);
-          grantStarsEntry(studentId, BOSS_STAR_REWARD, "boss_defeat", "boss", bossId, now);
-          db.prepare(
-            `INSERT OR IGNORE INTO inventory (id, student_id, item_key, acquired_at)
-             VALUES (?, ?, ?, ?)`,
-          ).run(randomUUID(), studentId, `trophy:${bossId}`, toDateTime(now));
+          // The trophy is the receipt: a boss pays once in its life, so
+          // resurrecting it and defeating it again is worth nothing extra.
+          const trophy = db
+            .prepare(
+              `INSERT OR IGNORE INTO inventory (id, student_id, item_key, acquired_at)
+               VALUES (?, ?, ?, ?)`,
+            )
+            .run(randomUUID(), studentId, `trophy:${bossId}`, toDateTime(now));
+
+          if (trophy.changes > 0) {
+            grantXP(studentId, BOSS_XP_REWARD, "boss_defeat", now);
+            grantStarsEntry(studentId, BOSS_STAR_REWARD, "boss_defeat", "boss", bossId, now);
+          }
         }
       } else if (!allDone && row.defeated_at) {
         // A new topic woke the boss back up; the trophy stays in the collection.
