@@ -1,0 +1,186 @@
+import Link from "next/link";
+import { headers } from "next/headers";
+import { notFound, redirect } from "next/navigation";
+import { sendGroupMessageAction } from "@/app/actions/groups";
+import { levelProgress } from "@/lib/award-service";
+import { db } from "@/lib/db";
+import { getStudent, readSessionCookie } from "@/lib/session";
+
+interface GroupRow {
+  id: string;
+  name: string;
+  invite_code: string;
+}
+
+interface MemberRow {
+  id: string;
+  display_name: string;
+  xp: number;
+  streak: number;
+}
+
+interface MessageRow {
+  id: string;
+  body: string;
+  created_at: string;
+  display_name: string;
+  student_id: string;
+}
+
+export default async function GroupPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
+  const cookieStore = await headers();
+  const student = await getStudent(await readSessionCookie(cookieStore.get("cookie")));
+
+  if (!student) {
+    redirect("/");
+  }
+
+  const membership = db
+    .prepare("SELECT 1 AS ok FROM group_members WHERE group_id = ? AND student_id = ?")
+    .get(id, student.id) as { ok: number } | undefined;
+
+  if (!membership) {
+    notFound();
+  }
+
+  const group = db
+    .prepare("SELECT id, name, invite_code FROM groups WHERE id = ?")
+    .get(id) as GroupRow | undefined;
+
+  if (!group) {
+    notFound();
+  }
+
+  const members = db
+    .prepare(
+      `SELECT s.id, s.display_name, s.xp, s.streak
+         FROM group_members gm
+         JOIN students s ON s.id = gm.student_id
+        WHERE gm.group_id = ?
+        ORDER BY gm.joined_at`,
+    )
+    .all(id) as MemberRow[];
+
+  const messages = (
+    db
+      .prepare(
+        `SELECT m.id, m.body, m.created_at, m.student_id, s.display_name
+           FROM group_messages m
+           JOIN students s ON s.id = m.student_id
+          WHERE m.group_id = ?
+          ORDER BY m.created_at DESC
+          LIMIT 100`,
+      )
+      .all(id) as MessageRow[]
+  ).reverse();
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <Link
+            href="/groups"
+            className="text-xs uppercase tracking-[0.3em] text-ember-400 transition hover:text-ember-300"
+          >
+            Groups
+          </Link>
+          <h1 className="mt-2 font-display text-3xl text-white sm:text-4xl">{group.name}</h1>
+          <p className="mt-2 text-sm text-white/50">
+            {members.length} {members.length === 1 ? "member" : "members"}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-white/10 bg-white/[0.035] px-4 py-3">
+          <p className="text-[0.65rem] uppercase tracking-[0.22em] text-white/40">Invite code</p>
+          <p className="mt-1 font-mono text-lg tracking-[0.2em] text-ember-200">
+            {group.invite_code}
+          </p>
+        </div>
+      </header>
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_16rem]">
+        <section className="flex flex-col rounded-3xl border border-white/10 bg-white/[0.03] p-5">
+          <h2 className="font-display text-xl text-white">Chat</h2>
+
+          <div className="mt-4 max-h-[26rem] flex-1 space-y-2 overflow-y-auto pr-1">
+            {messages.length === 0 ? (
+              <p className="rounded-2xl border border-dashed border-white/10 px-4 py-6 text-center text-xs text-white/40">
+                No messages yet. Say hello.
+              </p>
+            ) : (
+              messages.map((message) => {
+                const mine = message.student_id === student.id;
+                return (
+                  <div
+                    key={message.id}
+                    className={`max-w-[85%] rounded-2xl border px-3 py-2 ${
+                      mine
+                        ? "ml-auto border-ember-400/30 bg-ember-400/10"
+                        : "border-white/10 bg-ink-900/70"
+                    }`}
+                  >
+                    <p className="text-[0.65rem] uppercase tracking-[0.18em] text-white/35">
+                      {mine ? "You" : message.display_name} · {message.created_at.slice(11, 16)}
+                    </p>
+                    <p className="mt-1 break-words text-sm text-white/85">{message.body}</p>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <form action={sendGroupMessageAction} className="mt-4 flex items-center gap-2 border-t border-white/10 pt-4">
+            <input type="hidden" name="groupId" value={group.id} />
+            <label htmlFor="chatMessage" className="sr-only">
+              Message
+            </label>
+            <input
+              id="chatMessage"
+              name="body"
+              required
+              maxLength={500}
+              autoComplete="off"
+              placeholder="Write a message…"
+              className="min-w-0 flex-1 rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-sm text-white outline-none focus:border-ember-400/60"
+            />
+            <button
+              type="submit"
+              className="rounded-xl bg-ember-400 px-4 py-2 text-sm font-semibold text-ink-950 transition hover:bg-ember-300"
+            >
+              Send
+            </button>
+          </form>
+        </section>
+
+        <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
+          <h2 className="font-display text-xl text-white">Members</h2>
+          <ul className="mt-3 space-y-2">
+            {members.map((member) => {
+              const progress = levelProgress(member.xp);
+              return (
+                <li
+                  key={member.id}
+                  className="rounded-2xl border border-white/10 bg-ink-900/60 px-3 py-2"
+                >
+                  <p className="truncate text-sm text-white/85">
+                    {member.display_name}
+                    {member.id === student.id && (
+                      <span className="ml-1 text-xs text-white/35">(you)</span>
+                    )}
+                  </p>
+                  <p className="mt-0.5 text-[0.68rem] text-white/40">
+                    Level {progress.level} · {progress.rank}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      </div>
+    </div>
+  );
+}
