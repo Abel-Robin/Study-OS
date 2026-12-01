@@ -92,7 +92,7 @@ export function checkStreakAchievements(
     const unlockedAt = toDateTime(now);
 
     const insert = db.prepare(
-      `INSERT INTO achievements
+      `INSERT OR IGNORE INTO achievements
          (id, student_id, badge_key, tier, title, description, xp_awarded, stars_awarded, unlocked_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
@@ -101,7 +101,7 @@ export function checkStreakAchievements(
       const badgeKey = badgeKeyForDays(milestone.days);
       if (student.streak < milestone.days || owned.has(badgeKey)) continue;
 
-      insert.run(
+      const result = insert.run(
         randomUUID(),
         studentId,
         badgeKey,
@@ -112,6 +112,10 @@ export function checkStreakAchievements(
         milestone.stars,
         unlockedAt,
       );
+
+      // Another request already claimed this milestone; it gets no payout.
+      if (result.changes === 0) continue;
+
       owned.add(badgeKey);
       xpTotal += milestone.xp;
       starsTotal += milestone.stars;

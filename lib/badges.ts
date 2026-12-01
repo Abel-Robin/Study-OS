@@ -311,7 +311,7 @@ function seedLegacyConsistency(studentId: string, unlockedAt: string): void {
   if (!track) return;
 
   const insert = db.prepare(
-    `INSERT INTO achievements
+    `INSERT OR IGNORE INTO achievements
        (id, student_id, badge_key, tier, title, description, xp_awarded, stars_awarded, unlocked_at)
      VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)`,
   );
@@ -365,7 +365,7 @@ export function ensureBadges(studentId: string, now: Date = new Date()): Unlocke
     };
 
     const insert = db.prepare(
-      `INSERT INTO achievements
+      `INSERT OR IGNORE INTO achievements
          (id, student_id, badge_key, tier, title, description, xp_awarded, stars_awarded, unlocked_at)
        VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
     );
@@ -380,7 +380,7 @@ export function ensureBadges(studentId: string, now: Date = new Date()): Unlocke
         if (value < tier.target || owned.has(key)) continue;
 
         const stars = BADGE_TIER_STARS[tier.tier];
-        insert.run(
+        const result = insert.run(
           randomUUID(),
           studentId,
           key,
@@ -390,6 +390,11 @@ export function ensureBadges(studentId: string, now: Date = new Date()): Unlocke
           stars,
           unlockedAt,
         );
+
+        // Two page loads can race here. The unique index lets exactly one
+        // insert through, and only that one is allowed to pay the stars.
+        if (result.changes === 0) continue;
+
         grantStarsEntry(
           studentId,
           stars,

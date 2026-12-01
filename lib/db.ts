@@ -246,6 +246,29 @@ CREATE INDEX IF NOT EXISTS idx_group_messages_group_time ON group_messages(group
 CREATE INDEX IF NOT EXISTS idx_group_members_student ON group_members(student_id);
 `;
 
+/**
+ * One achievements row per badge per student. Older databases may carry a
+ * duplicate from a double page load, so dedupe before the unique index goes
+ * on; after that the database itself refuses the second insert.
+ */
+function ensureAchievementUniqueness(connection: Database.Database): void {
+  const existing = connection
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_achievements_student_badge'",
+    )
+    .get();
+
+  if (existing) return;
+
+  connection.exec(
+    `DELETE FROM achievements
+      WHERE rowid NOT IN (SELECT MIN(rowid) FROM achievements GROUP BY student_id, badge_key)`,
+  );
+  connection.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_achievements_student_badge ON achievements(student_id, badge_key)",
+  );
+}
+
 function applyAdditiveColumns(connection: Database.Database): void {
   for (const { table, column, ddl } of ADDITIVE_COLUMNS) {
     const columns = connection.prepare(`PRAGMA table_info(${table})`).all() as {
@@ -266,6 +289,7 @@ function createConnection() {
   connection.pragma("foreign_keys = ON");
   connection.exec(SCHEMA);
   applyAdditiveColumns(connection);
+  ensureAchievementUniqueness(connection);
   connection.exec(INDEXES);
   return connection;
 }
