@@ -1,6 +1,6 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { claimArenaQuestAction } from "@/app/actions/arena-quests";
+import { ClaimQuest } from "@/components/arena/claim-quest";
 import { getArenaQuestBoard, type ArenaQuest } from "@/lib/arena-quests";
 import { getStudent, readSessionCookie } from "@/lib/session";
 import type { QuestDifficulty } from "@/lib/types";
@@ -54,33 +54,7 @@ function QuestCard({ quest }: { quest: ArenaQuest }) {
         </span>
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-3">
-        {quest.completed ? (
-          <span className="text-xs text-emerald-200/80">Claimed</span>
-        ) : quest.claimable ? (
-          <span className="text-xs text-ember-200">Finished — ready to claim</span>
-        ) : (
-          <span className="text-xs text-white/35">Counted from your sessions and topics</span>
-        )}
-
-        {quest.completed ? (
-          <span className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-3 py-1.5 text-xs text-emerald-200">
-            Done
-          </span>
-        ) : (
-          <form action={claimArenaQuestAction}>
-            <input type="hidden" name="kind" value={quest.kind} />
-            <input type="hidden" name="questId" value={quest.id} />
-            <button
-              type="submit"
-              disabled={!quest.claimable}
-              className="rounded-xl bg-ember-400 px-3.5 py-1.5 text-xs font-semibold text-ink-950 transition hover:bg-ember-300 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-white/35"
-            >
-              Claim
-            </button>
-          </form>
-        )}
-      </div>
+      <ClaimQuest quest={quest} />
     </li>
   );
 }

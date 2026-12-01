@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { ArenaTabs } from "@/components/arena/arena-tabs";
+import { ensureBadges } from "@/lib/badges";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 export default async function ArenaLayout({
@@ -17,6 +18,9 @@ export default async function ArenaLayout({
   if (student.hide_game === 1) {
     redirect("/");
   }
+
+  // Reconciliation on every Arena page load; each badge pays once.
+  ensureBadges(student.id);
 
   return (
     <div className="space-y-6">

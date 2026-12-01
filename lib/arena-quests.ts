@@ -356,6 +356,15 @@ export interface ClaimQuestResult {
   stars: number;
 }
 
+/** What the claim button shows back to the reader. */
+export interface ClaimQuestState {
+  questId: string;
+  ok: boolean;
+  reason: string | null;
+  xp: number;
+  stars: number;
+}
+
 /**
  * Pays a finished quest exactly once. The claim is guarded by `completed = 0`
  * and the row must carry a `quest_key`, so the old fixed quests are inert.
