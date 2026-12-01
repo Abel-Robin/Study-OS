@@ -2,7 +2,9 @@ import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { claimDailyRewardAction } from "@/app/actions/arena";
+import { BossCard } from "@/components/arena/boss-card";
 import { getArenaOverview } from "@/lib/arena";
+import { getBossBoard } from "@/lib/bosses";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 function Tile({
@@ -37,6 +39,7 @@ export default async function ArenaHomePage() {
   }
 
   const { progress, reward, activity, focus, sheets } = overview;
+  const bossBoard = getBossBoard(student.id).slice(0, 3);
   const peakMinutes = Math.max(1, ...activity.map((day) => day.minutes));
   const activeSheets = sheets
     .filter((sheet) => sheet.total > 0 && sheet.done < sheet.total)
@@ -250,6 +253,30 @@ export default async function ArenaHomePage() {
           </ul>
         )}
       </section>
+
+      {bossBoard.length > 0 && (
+        <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl text-white">Boss board</h2>
+              <p className="mt-1 text-xs text-white/45">
+                Each sheet is a boss. Finish its topics to take it down.
+              </p>
+            </div>
+            <Link
+              href="/arena/progress"
+              className="text-sm text-ember-300 transition hover:text-ember-200"
+            >
+              Full map
+            </Link>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {bossBoard.map((boss) => (
+              <BossCard key={boss.bossId} boss={boss} />
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

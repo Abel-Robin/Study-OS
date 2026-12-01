@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
+import { syncBosses } from "@/lib/bosses";
 import { db } from "@/lib/db";
 import { toDateTime } from "@/lib/quests";
 import { getStudent, readSessionCookie } from "@/lib/session";
@@ -72,14 +73,35 @@ export async function updateTopicStatusAction(formData: FormData): Promise<void>
   const status = String(formData.get("status") ?? "") as TopicStatus;
   if (!topicId || !TOPIC_STATUSES.includes(status)) return;
 
-  db.prepare(
-    `UPDATE topics
-        SET status = ?, updated_at = ?
-      WHERE id = ?
-        AND sheet_id IN (SELECT id FROM sheets WHERE student_id = ?)`,
-  ).run(status, toDateTime(new Date()), topicId, student.id);
+  const now = new Date();
+
+  // The status change and the boss it can defeat share one transaction, so a
+  // boss can never be defeated without its reward, or paid twice.
+  const run = db.transaction(() => {
+    const update = db
+      .prepare(
+        `UPDATE topics
+            SET status = ?, updated_at = ?
+          WHERE id = ?
+            AND sheet_id IN (SELECT id FROM sheets WHERE student_id = ?)`,
+      )
+      .run(status, toDateTime(now), topicId, student.id);
+
+    if (update.changes === 0) return;
+
+    const topic = db
+      .prepare("SELECT sheet_id FROM topics WHERE id = ?")
+      .get(topicId) as { sheet_id: string } | undefined;
+    if (!topic) return;
+
+    syncBosses(student.id, now, topic.sheet_id);
+  });
+
+  run();
 
   revalidatePath("/");
+  revalidatePath("/arena");
+  revalidatePath("/arena/progress");
 }
 
 /**
@@ -94,7 +116,18 @@ export async function deleteSheetAction(formData: FormData): Promise<void> {
   const sheetId = String(formData.get("sheetId") ?? "");
   if (!sheetId) return;
 
-  db.prepare("DELETE FROM sheets WHERE id = ? AND student_id = ?").run(sheetId, student.id);
+  const run = db.transaction(() => {
+    // A sheet's trophies leave with it; deleting is the only way to lose one.
+    db.prepare(
+      `DELETE FROM inventory
+        WHERE student_id = ?
+          AND item_key IN (SELECT 'trophy:' || id FROM bosses WHERE sheet_id = ?)`,
+    ).run(student.id, sheetId);
+
+    db.prepare("DELETE FROM sheets WHERE id = ? AND student_id = ?").run(sheetId, student.id);
+  });
+
+  run();
 
   revalidatePath("/");
   revalidatePath("/sheets");

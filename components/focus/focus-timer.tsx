@@ -18,9 +18,11 @@ function formatClock(totalSeconds: number): string {
 export function FocusTimer({
   streak,
   multiplier,
+  showGame = true,
 }: {
   streak: number;
   multiplier: number;
+  showGame?: boolean;
 }) {
   const router = useRouter();
   const [duration, setDuration] = useState<number>(25);
@@ -95,13 +97,17 @@ export function FocusTimer({
       <header className="flex items-center justify-between">
         <div>
           <h2 className="font-display text-2xl text-white">Focus timer</h2>
-          <p className="mt-1 text-xs text-white/50">
-            1 XP per minute · streak ×{multiplier.toFixed(1)}
-          </p>
+          {showGame && (
+            <p className="mt-1 text-xs text-white/50">
+              1 XP per minute · streak ×{multiplier.toFixed(1)}
+            </p>
+          )}
         </div>
-        <span className="rounded-full border border-white/10 bg-ink-900/80 px-2.5 py-1 text-xs text-white/60">
-          {streak} streak
-        </span>
+        {showGame && (
+          <span className="rounded-full border border-white/10 bg-ink-900/80 px-2.5 py-1 text-xs text-white/60">
+            {streak} streak
+          </span>
+        )}
       </header>
 
       <div className="relative mx-auto mt-6 grid size-52 place-items-center">
@@ -208,13 +214,16 @@ export function FocusTimer({
           {result.ok ? (
             <>
               <p className="font-semibold">
-                {result.minutes} minutes logged · +{result.xp} XP · +{result.stars} stars
+                {result.minutes} minutes logged
+                {showGame ? ` · +${result.xp} XP · +${result.stars} stars` : ""}
               </p>
+              {showGame && (
               <p className="mt-1 text-xs text-emerald-100/80">
                 Streak is now {result.streak} days (best {result.longestStreak}) · level{" "}
                 {result.level} {result.rank}
               </p>
-              {result.achievements.length > 0 && (
+              )}
+              {showGame && result.achievements.length > 0 && (
                 <ul className="mt-2 space-y-1 text-xs">
                   {result.achievements.map((badge) => (
                     <li key={badge.key}>

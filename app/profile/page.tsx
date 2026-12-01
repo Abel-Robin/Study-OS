@@ -14,15 +14,20 @@ export default async function ProfilePage() {
   }
 
   const progress = levelProgress(student.xp);
+  const hideGame = student.hide_game === 1;
 
   const rows: { label: string; value: string }[] = [
     { label: "Name", value: student.display_name },
     { label: "Class", value: student.class_level },
-    { label: "Level", value: `${progress.level} · ${progress.rank}` },
-    { label: "Total XP", value: `${student.xp}` },
-    { label: "Current streak", value: `${student.streak} days` },
-    { label: "Best streak", value: `${student.longest_streak} days` },
-    { label: "Stars", value: `${student.stars_balance}` },
+    ...(hideGame
+      ? []
+      : [
+          { label: "Level", value: `${progress.level} · ${progress.rank}` },
+          { label: "Total XP", value: `${student.xp}` },
+          { label: "Current streak", value: `${student.streak} days` },
+          { label: "Best streak", value: `${student.longest_streak} days` },
+          { label: "Stars", value: `${student.stars_balance}` },
+        ]),
     { label: "Member since", value: student.created_at.slice(0, 10) },
   ];
 

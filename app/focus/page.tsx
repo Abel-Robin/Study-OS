@@ -28,8 +28,11 @@ export default async function FocusPage() {
     redirect("/");
   }
 
-  const tiers = getQuestBoard(student.id);
-  const achievements = getAchievementOverview(student.id);
+  const hideGame = student.hide_game === 1;
+  // Hidden game elements means no quest roll-forward and no badge checks: the
+  // focus room just logs sessions.
+  const tiers = hideGame ? [] : getQuestBoard(student.id);
+  const achievements = hideGame ? [] : getAchievementOverview(student.id);
   const progress = levelProgress(student.xp);
   const todayXp = xpEarnedToday(student.id);
   const multiplier = streakMultiplier(student.streak);
@@ -47,27 +50,38 @@ export default async function FocusPage() {
             Every finished session adds to your streak and unlocks the next milestone.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2 text-xs">
-          <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white/70">
-            Level {progress.level} · {progress.rank}
-          </span>
-          <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white/70">
-            {student.streak} day streak · ×{multiplier.toFixed(1)}
-          </span>
-          <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white/70">
-            ★ {student.stars_balance}
-          </span>
-          <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white/70">
-            {todayXp}/{DAILY_XP_CAP} XP today
-          </span>
-        </div>
+        {!hideGame && (
+          <div className="flex flex-wrap gap-2 text-xs">
+            <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white/70">
+              Level {progress.level} · {progress.rank}
+            </span>
+            <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white/70">
+              {student.streak} day streak · ×{multiplier.toFixed(1)}
+            </span>
+            <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white/70">
+              ★ {student.stars_balance}
+            </span>
+            <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white/70">
+              {todayXp}/{DAILY_XP_CAP} XP today
+            </span>
+          </div>
+        )}
       </header>
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,21rem)_minmax(0,1fr)]">
-        <FocusTimer streak={student.streak} multiplier={multiplier} />
-        <QuestsTab student={student} tiers={tiers} />
+      <div
+        className={
+          hideGame ? "max-w-sm" : "grid gap-6 lg:grid-cols-[minmax(0,21rem)_minmax(0,1fr)]"
+        }
+      >
+        <FocusTimer
+          streak={student.streak}
+          multiplier={multiplier}
+          showGame={!hideGame}
+        />
+        {!hideGame && <QuestsTab student={student} tiers={tiers} />}
       </div>
 
+      {!hideGame && (
       <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -109,6 +123,7 @@ export default async function FocusPage() {
           })}
         </ul>
       </section>
+      )}
     </div>
   );
 }

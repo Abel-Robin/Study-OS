@@ -91,6 +91,45 @@ export function xpEarnedToday(studentId: string, now: Date = new Date()): number
   return row.total;
 }
 
+/**
+ * Credits stars and writes the ledger row that explains them. Used by rewards
+ * that have a durable reference (a boss trophy, a calendar claim).
+ */
+export function grantStarsEntry(
+  studentId: string,
+  amount: number,
+  reason: string,
+  refType?: string,
+  refId?: string,
+  now: Date = new Date(),
+): number {
+  const stars = Math.max(0, Math.floor(amount));
+
+  const run = db.transaction(() => {
+    if (stars > 0) {
+      db.prepare(
+        `INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        randomUUID(),
+        studentId,
+        stars,
+        reason,
+        refType ?? null,
+        refId ?? null,
+        toDateTime(now),
+      );
+      db.prepare("UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?").run(
+        stars,
+        studentId,
+      );
+    }
+  });
+
+  run();
+  return grantStars(studentId, 0);
+}
+
 export function grantStars(studentId: string, amount: number): number {
   const stars = Math.max(0, Math.floor(amount));
   if (stars > 0) {
