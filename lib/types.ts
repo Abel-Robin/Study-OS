@@ -1,0 +1,76 @@
+export type TopicStatus = "not_started" | "in_progress" | "needs_revision" | "done";
+
+export type QuestKind = "daily" | "weekly" | "monthly" | "quarterly";
+
+export type QuestDifficulty = "easy" | "medium" | "stretch";
+
+export interface Student {
+  id: string;
+  display_name: string;
+  class_level: string;
+  created_at: string;
+  xp: number;
+  streak: number;
+  longest_streak: number;
+  stars_balance: number;
+  show_on_leaderboard: number;
+  quiet_mode: number;
+  streak_freezes: number;
+  prestige_count: number;
+  hide_game: number;
+}
+
+export interface QuestView {
+  id: string;
+  kind: QuestKind;
+  difficulty: QuestDifficulty;
+  description: string;
+  target: number;
+  progress: number;
+  rewardXp: number;
+  rewardStars: number;
+  completed: boolean;
+  completedAt: string | null;
+}
+
+export interface QuestTierView {
+  kind: QuestKind;
+  label: string;
+  periodLabel: string;
+  periodStart: string;
+  periodEnd: string;
+  quests: QuestView[];
+}
+
+export interface AchievementSummary {
+  key: string;
+  title: string;
+  days: number;
+  xp: number;
+  stars: number;
+}
+
+export interface AwardQuestResult {
+  ok: boolean;
+  reason: string | null;
+  xp: number;
+  stars: number;
+  achievementXp: number;
+  achievementStars: number;
+  achievements: AchievementSummary[];
+  alreadyCompleted: boolean;
+}
+
+export interface FocusSessionResult {
+  ok: boolean;
+  reason: string | null;
+  minutes: number;
+  xp: number;
+  stars: number;
+  multiplier: number;
+  streak: number;
+  longestStreak: number;
+  level: number;
+  rank: string;
+  achievements: AchievementSummary[];
+}
