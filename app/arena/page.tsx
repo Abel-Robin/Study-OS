@@ -3,8 +3,10 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { claimDailyRewardAction } from "@/app/actions/arena";
 import { BossCard } from "@/components/arena/boss-card";
+import { equippedItems, PlayerAvatar, PlayerBanner } from "@/components/arena/player-look";
 import { getArenaOverview } from "@/lib/arena";
 import { getBossBoard } from "@/lib/bosses";
+import { getShopState } from "@/lib/shop";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 function Tile({
@@ -38,6 +40,9 @@ export default async function ArenaHomePage() {
     redirect("/");
   }
 
+  const shop = getShopState(student.id);
+  const look = shop ? equippedItems(shop) : null;
+
   const { progress, reward, activity, focus, sheets } = overview;
   const bossBoard = getBossBoard(student.id).slice(0, 3);
   const peakMinutes = Math.max(1, ...activity.map((day) => day.minutes));
@@ -49,16 +54,34 @@ export default async function ArenaHomePage() {
   return (
     <div className="space-y-5">
       <section className="rounded-3xl border border-white/10 bg-white/[0.04] p-5 sm:p-6">
+        {shop && look?.banner && (
+          <div className="mb-4">
+            <PlayerBanner state={shop} />
+          </div>
+        )}
+
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-center gap-3">
-            <span
-              aria-hidden="true"
-              className="grid size-12 shrink-0 place-items-center rounded-2xl bg-ember-400/15 text-lg font-semibold text-ember-200"
-            >
-              {student.display_name.slice(0, 1).toUpperCase()}
-            </span>
+            {shop ? (
+              <PlayerAvatar
+                state={shop}
+                fallback={student.display_name.slice(0, 1).toUpperCase()}
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="grid size-12 shrink-0 place-items-center rounded-2xl bg-ember-400/15 text-lg font-semibold text-ember-200"
+              >
+                {student.display_name.slice(0, 1).toUpperCase()}
+              </span>
+            )}
             <div>
               <p className="text-lg font-semibold text-white">{student.display_name}</p>
+              {look?.title && (
+                <p className="mt-0.5 text-[0.65rem] uppercase tracking-[0.2em] text-ember-300">
+                  {look.title.name}
+                </p>
+              )}
               <p className="mt-0.5 text-sm text-white/50">
                 Level {progress.level} · {progress.rank}
               </p>
@@ -80,6 +103,11 @@ export default async function ArenaHomePage() {
             <span className="rounded-full border border-ember-400/25 bg-ember-400/10 px-3 py-1.5 text-ember-200">
               {overview.stars} stars
             </span>
+            {look?.skin && (
+              <span className="rounded-full border border-white/10 bg-ink-900/60 px-3 py-1.5 text-white/60">
+                {look.skin.name}
+              </span>
+            )}
           </div>
         </div>
 

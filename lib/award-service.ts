@@ -213,8 +213,9 @@ export function grantXP(
 }
 
 /**
- * Persists a finished focus session, increments the streak, grants the
- * multiplier-adjusted XP plus one star per ten granted XP, and awards any
+ * Persists a finished focus session, advances the day-based streak (spending
+ * streak freezes to cover missed days when there are enough of them), grants
+ * the multiplier-adjusted XP plus one star per ten granted XP, and awards any
  * newly crossed streak milestones.
  */
 export function recordFocusSession(
@@ -225,13 +226,68 @@ export function recordFocusSession(
   const safeMinutes = Math.min(240, Math.max(1, Math.round(Number(minutes) || 0)));
 
   const run = db.transaction((): FocusSessionResult => {
+    const todayStart = startOfDay(now);
+
+    const prior = db
+      .prepare(
+        "SELECT MAX(substr(started_at, 1, 10)) AS day FROM focus_sessions WHERE student_id = ?",
+      )
+      .get(studentId) as { day: string | null } | undefined;
+
+    const current = db
+      .prepare("SELECT streak, streak_freezes FROM students WHERE id = ?")
+      .get(studentId) as { streak: number; streak_freezes: number } | undefined;
+
+    let streak = Math.max(1, current?.streak ?? 0);
+    let freezesUsed = 0;
+
+    if (!prior?.day) {
+      streak = 1;
+    } else {
+      const lastDay = new Date(`${prior.day}T00:00:00`);
+      const gap = Math.round(
+        (todayStart.getTime() - lastDay.getTime()) / 86_400_000,
+      );
+
+      if (gap === 0) {
+        // Another session on the same day never advances the streak twice.
+        streak = Math.max(1, current?.streak ?? 1);
+      } else if (gap === 1) {
+        streak += 1;
+      } else {
+        const missed = gap - 1;
+        // A freeze buys back one missed day. It is only spent when the held
+        // freezes cover the whole gap, otherwise the streak honestly restarts.
+        if ((current?.streak_freezes ?? 0) >= missed) {
+          freezesUsed = missed;
+          streak += 1;
+        } else {
+          streak = 1;
+        }
+      }
+    }
+
+    db.prepare(
+      `UPDATE students
+          SET streak = ?, longest_streak = MAX(longest_streak, ?), streak_freezes = streak_freezes - ?
+        WHERE id = ?`,
+    ).run(streak, streak, freezesUsed, studentId);
+
     db.prepare(
       "INSERT INTO focus_sessions (id, student_id, minutes, started_at) VALUES (?, ?, ?, ?)",
     ).run(randomUUID(), studentId, safeMinutes, toDateTime(now));
 
-    db.prepare(
-      "UPDATE students SET streak = streak + 1, longest_streak = MAX(longest_streak, streak + 1) WHERE id = ?",
-    ).run(studentId);
+    if (freezesUsed > 0) {
+      db.prepare(
+        `INSERT INTO xp_events (id, student_id, amount, reason, note, created_at)
+         VALUES (?, ?, 0, 'streak_freeze_used', ?, ?)`,
+      ).run(
+        randomUUID(),
+        studentId,
+        `${freezesUsed} freeze${freezesUsed === 1 ? "" : "s"} covered ${freezesUsed} missed day${freezesUsed === 1 ? "" : "s"}`,
+        toDateTime(now),
+      );
+    }
 
     const grant = grantXP(
       studentId,
@@ -261,6 +317,7 @@ export function recordFocusSession(
       multiplier: grant.multiplier,
       streak: student.streak,
       longestStreak: student.longest_streak,
+      freezesUsed,
       level: progress.level,
       rank: progress.rank,
       achievements: unlocks.map(({ key, title, days, xp, stars }) => ({

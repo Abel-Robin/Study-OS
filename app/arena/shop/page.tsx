@@ -175,8 +175,8 @@ export default async function ArenaShopPage() {
           <div>
             <p className="text-sm font-semibold text-white">Streak freeze</p>
             <p className="mt-0.5 text-xs text-white/45">
-              Keeps one missed day from breaking your streak. You can hold{" "}
-              {STREAK_FREEZE_MAX}.
+              Spent automatically when you miss a day, keeping the streak alive. You can hold{" "}
+              {STREAK_FREEZE_MAX}, and one freeze covers one missed day.
             </p>
           </div>
           <div className="flex items-center gap-3">

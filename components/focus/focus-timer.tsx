@@ -223,6 +223,12 @@ export function FocusTimer({
                 {result.level} {result.rank}
               </p>
               )}
+              {showGame && result.freezesUsed > 0 && (
+                <p className="mt-1 text-xs text-emerald-100/70">
+                  A streak freeze covered {result.freezesUsed} missed day
+                  {result.freezesUsed === 1 ? "" : "s"}.
+                </p>
+              )}
               {showGame && result.achievements.length > 0 && (
                 <ul className="mt-2 space-y-1 text-xs">
                   {result.achievements.map((badge) => (

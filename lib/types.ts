@@ -70,6 +70,8 @@ export interface FocusSessionResult {
   multiplier: number;
   streak: number;
   longestStreak: number;
+  /** Streak freezes spent to cover the days missed since the last session. */
+  freezesUsed: number;
   level: number;
   rank: string;
   achievements: AchievementSummary[];

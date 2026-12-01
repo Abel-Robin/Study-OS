@@ -1,8 +1,15 @@
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import {
+  equippedItems,
+  LOOK_SLOTS,
+  PlayerAvatar,
+  PlayerBanner,
+} from "@/components/arena/player-look";
 import { getBadgeCollection, type BadgeTier, type BadgeTrackView } from "@/lib/badges";
 import { getStudent, readSessionCookie } from "@/lib/session";
+import { getShopState } from "@/lib/shop";
 
 const TIER_LABELS: Record<BadgeTier, string> = {
   bronze: "Bronze",
@@ -82,8 +89,74 @@ export default async function ArenaCollectionPage() {
   const tracks = collection.tracks.filter((track) => track.revealed);
   const hiddenLocked = collection.tracks.length - tracks.length;
 
+  const shop = getShopState(student.id);
+  const look = shop ? equippedItems(shop) : null;
+  const lookNames = [
+    look?.avatar,
+    look?.title,
+    look?.frame,
+    look?.banner,
+    look?.skin,
+  ];
+
   return (
     <div className="space-y-6">
+      <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="font-display text-xl text-white">Your look</h2>
+            <p className="mt-1 text-sm text-white/50">
+              What is equipped right now, exactly as the Arena card shows it.
+            </p>
+          </div>
+          <Link href="/arena/shop" className="text-sm text-ember-300 transition hover:text-ember-200">
+            Shop
+          </Link>
+        </div>
+
+        {shop && look?.banner && (
+          <div className="mt-4">
+            <PlayerBanner state={shop} />
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-center gap-4">
+          {shop ? (
+            <PlayerAvatar
+              state={shop}
+              fallback={student.display_name.slice(0, 1).toUpperCase()}
+              className="size-14"
+              textClassName="text-xl"
+            />
+          ) : null}
+          <div>
+            <p className="text-base font-semibold text-white">{student.display_name}</p>
+            <p className="mt-0.5 text-xs uppercase tracking-[0.2em] text-ember-300">
+              {look?.title?.name ?? "No title equipped"}
+            </p>
+          </div>
+        </div>
+
+        <dl className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+          {LOOK_SLOTS.map((slot, index) => (
+            <div
+              key={slot.key}
+              className="rounded-2xl border border-white/10 bg-ink-900/60 px-3 py-2"
+            >
+              <dt className="text-[0.6rem] uppercase tracking-[0.2em] text-white/35">
+                {slot.label}
+              </dt>
+              <dd
+                className={`mt-0.5 truncate text-xs ${
+                  lookNames[index] ? "text-white/80" : "text-white/35"
+                }`}
+              >
+                {lookNames[index]?.name ?? "Not equipped"}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </section>
       <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>

@@ -22,6 +22,7 @@ export async function recordFocusSessionAction(
       multiplier: 1,
       streak: 0,
       longestStreak: 0,
+      freezesUsed: 0,
       level: 1,
       rank: "Apprentice",
       achievements: [],
