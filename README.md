@@ -43,7 +43,7 @@ existing one) and sets a signed cookie.
 
 The schema lives in `lib/schema.ts` and is applied when the app opens the database. Tables are
 created if missing, and older databases gain new columns through the additive-column list. Rows are
-never rewritten for a schema change.
+never rewritten for a schema change; only duplicate badge and superseded quest rows are removed.
 
 ### Rebuild command
 
@@ -53,9 +53,17 @@ npm run db:rebuild
 STUDY_OS_DB=/path/to/study.db npm run db:rebuild
 ```
 
-It applies the current schema, additive columns, indexes and the badge de-duplication to the
-database in place. It **keeps every student, sheet, quest and ledger row**; the only deletion is
-duplicate `achievements` rows for the same student and badge, which the unique index requires.
+It applies the current schema, additive columns, indexes and the badge and quest de-duplication to
+the database in place. It **keeps every student, sheet, quest and ledger row** apart from the
+duplicates those unique indexes require it to remove:
+
+- duplicate `achievements` rows for the same student and badge;
+- retired pre-Arena quest rows that share a slot with a current quest;
+- extra current quest rows for the same student, period and difficulty, preferring a claimed one.
+
+The rebuild prints how many quest rows it removed. A partial unique index on
+`(student_id, period_start, difficulty)` now covers every quest table, so the app cannot create a
+second current quest in a slot even when two page loads race.
 
 Stop the dev server first if you can. Back up the file before big changes: with the app stopped,
 copy `study-os.db` together with its `-wal` and `-shm` files (or use SQLite's backup API).

@@ -256,6 +256,7 @@ const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[
   { table: "daily_quests", column: "quest_key", ddl: "TEXT" },
   { table: "weekly_quests", column: "quest_key", ddl: "TEXT" },
   { table: "monthly_quests", column: "quest_key", ddl: "TEXT" },
+  { table: "quarterly_quests", column: "quest_key", ddl: "TEXT" },
 ];
 
 const INDEXES = `
@@ -303,10 +304,86 @@ function ensureAchievementUniqueness(connection: Database.Database): void {
   );
 }
 
+const QUEST_TABLES = ["daily_quests", "weekly_quests", "monthly_quests", "quarterly_quests"] as const;
+
+/**
+ * Retires pre-Arena quest rows that share a slot with a current quest, keeps
+ * one current row per student, period and difficulty, then makes the database
+ * refuse a second one. A completed retired row hands its claimed state to the
+ * current row so the same reward cannot be claimed twice.
+ *
+ * The unique index only covers `quest_key IS NOT NULL`, so retired rows that
+ * have no current counterpart stay untouched.
+ */
+function ensureQuestUniqueness(connection: Database.Database): number {
+  let removed = 0;
+
+  for (const table of QUEST_TABLES) {
+    connection
+      .prepare(
+        `UPDATE ${table} AS keeper
+            SET completed = 1,
+                completed_at = COALESCE(keeper.completed_at,
+                  (SELECT MAX(retired.completed_at) FROM ${table} AS retired
+                    WHERE retired.student_id = keeper.student_id
+                      AND retired.period_start = keeper.period_start
+                      AND retired.difficulty = keeper.difficulty
+                      AND retired.quest_key IS NULL
+                      AND retired.completed = 1))
+          WHERE keeper.quest_key IS NOT NULL
+            AND keeper.completed = 0
+            AND EXISTS (SELECT 1 FROM ${table} AS retired
+                         WHERE retired.student_id = keeper.student_id
+                           AND retired.period_start = keeper.period_start
+                           AND retired.difficulty = keeper.difficulty
+                           AND retired.quest_key IS NULL
+                           AND retired.completed = 1)`,
+      )
+      .run();
+
+    const retired = connection
+      .prepare(
+        `DELETE FROM ${table} AS retired
+          WHERE retired.quest_key IS NULL
+            AND EXISTS (SELECT 1 FROM ${table} AS keeper
+                         WHERE keeper.student_id = retired.student_id
+                           AND keeper.period_start = retired.period_start
+                           AND keeper.difficulty = retired.difficulty
+                           AND keeper.quest_key IS NOT NULL)`,
+      )
+      .run();
+
+    const duplicates = connection
+      .prepare(
+        `DELETE FROM ${table} AS dup
+          WHERE dup.quest_key IS NOT NULL
+            AND EXISTS (SELECT 1 FROM ${table} AS keeper
+                         WHERE keeper.student_id = dup.student_id
+                           AND keeper.period_start = dup.period_start
+                           AND keeper.difficulty = dup.difficulty
+                           AND keeper.quest_key IS NOT NULL
+                           AND (keeper.completed > dup.completed
+                                OR (keeper.completed = dup.completed AND keeper.rowid > dup.rowid)))`,
+      )
+      .run();
+
+    connection.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_quest_slot
+         ON ${table}(student_id, period_start, difficulty) WHERE quest_key IS NOT NULL`,
+    );
+
+    removed += retired.changes + duplicates.changes;
+  }
+
+  return removed;
+}
+
 /** Brings a connection up to the current schema without touching its rows. */
-export function applySchema(connection: Database.Database): void {
+export function applySchema(connection: Database.Database): { duplicateQuests: number } {
   connection.exec(SCHEMA);
   applyAdditiveColumns(connection);
   ensureAchievementUniqueness(connection);
+  const duplicateQuests = ensureQuestUniqueness(connection);
   connection.exec(INDEXES);
+  return { duplicateQuests };
 }

@@ -221,7 +221,8 @@ const KIND_REWARDS: Record<ArenaQuestKind, { xp: number; stars: number }> = {
 /**
  * Writes this period's three dailies, three weeklies and three monthlies if
  * they are missing. Rows without a `quest_key` are the retired fixed quests:
- * they are left exactly as they are and never counted as this period's board.
+ * they are never counted as this period's board, and the schema cleanup drops
+ * them once a current quest occupies the same slot.
  */
 export function ensureArenaQuests(studentId: string, now: Date = new Date()): void {
   const run = db.transaction(() => {
