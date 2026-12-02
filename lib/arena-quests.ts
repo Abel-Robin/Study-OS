@@ -1,6 +1,6 @@
 import "server-only";
 
-import { grantStarsEntry, grantXP } from "./award-service";
+import { DAILY_XP_CAP, grantStarsEntry, grantXP, xpEarnedToday } from "./award-service";
 import { db } from "./db";
 import { periodBounds, questPeriodLabel, startOfDay, toDateKey, toDateTime } from "./quests";
 import type { QuestDifficulty } from "./types";
@@ -278,6 +278,8 @@ export interface ArenaQuestBoard {
   dailyLabel: string;
   weeklyLabel: string;
   monthlyLabel: string;
+  /** XP still allowed by today's cap; claims above it are paid only in part. */
+  remainingXp: number;
 }
 
 function readQuests(
@@ -345,6 +347,7 @@ export function getArenaQuestBoard(
     dailyLabel: questPeriodLabel("daily", now),
     weeklyLabel: questPeriodLabel("weekly", now),
     monthlyLabel: questPeriodLabel("monthly", now),
+    remainingXp: Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now)),
   };
 }
 

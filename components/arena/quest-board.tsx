@@ -8,11 +8,12 @@ const DIFFICULTY_STYLES: Record<QuestDifficulty, string> = {
   stretch: "border-ember-400/40 bg-ember-400/10 text-ember-200",
 };
 
-function QuestCard({ quest }: { quest: ArenaQuest }) {
+function QuestCard({ quest, remainingXp }: { quest: ArenaQuest; remainingXp: number }) {
   const percent = Math.min(
     100,
     Math.round((quest.progress / Math.max(1, quest.target)) * 100),
   );
+  const clipped = quest.claimable && remainingXp < quest.rewardXp;
 
   return (
     <li className="rounded-2xl border border-white/10 bg-ink-900/60 p-4">
@@ -50,6 +51,15 @@ function QuestCard({ quest }: { quest: ArenaQuest }) {
           {quest.progress}/{quest.target}
         </span>
       </div>
+
+      {clipped && (
+        <p className="mt-3 rounded-xl border border-ember-400/25 bg-ember-400/[0.06] px-3 py-2 text-xs leading-relaxed text-ember-100/85">
+          <span className="font-semibold text-ember-200">Daily XP cap</span>
+          {remainingXp === 0
+            ? " reached — this claim pays stars only. Claim tomorrow for the XP."
+            : ` · claiming now pays ${remainingXp} of ${quest.rewardXp} XP. The rest is not banked.`}
+        </p>
+      )}
 
       <ClaimQuest quest={quest} />
     </li>
@@ -103,7 +113,7 @@ export function ArenaQuestBoardView({ board }: { board: ArenaQuestBoard }) {
 
           <ul className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {section.quests.map((quest) => (
-              <QuestCard key={quest.id} quest={quest} />
+              <QuestCard key={quest.id} quest={quest} remainingXp={board.remainingXp} />
             ))}
           </ul>
         </section>
