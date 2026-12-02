@@ -12,7 +12,7 @@ export function ClaimQuest({ quest }: { quest: ArenaQuest }) {
 
   const mine = state && state.questId === quest.id ? state : null;
   const claimed = quest.completed || Boolean(mine?.ok);
-  const capped = mine?.ok === true && mine.xp < quest.rewardXp;
+  const banked = mine?.ok === true ? mine.banked : 0;
 
   return (
     <div className="mt-3">
@@ -55,7 +55,9 @@ export function ClaimQuest({ quest }: { quest: ArenaQuest }) {
           }`}
         >
           {mine.ok
-            ? `Credited ${mine.xp} XP and ${mine.stars} stars.${capped ? " The daily XP cap stopped the rest." : ""}`
+            ? `Credited ${mine.xp} XP and ${mine.stars} stars.${
+                banked > 0 ? ` ${banked} XP is banked for tomorrow.` : ""
+              }`
             : mine.reason}
         </p>
       )}

@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
+import { grantFirstAction, grantXP, grantXpStars } from "@/lib/award-service";
 import { syncBosses } from "@/lib/bosses";
 import { db } from "@/lib/db";
 import { toDateTime } from "@/lib/quests";
@@ -15,6 +16,33 @@ const TOPIC_STATUSES: readonly TopicStatus[] = [
   "needs_revision",
   "done",
 ];
+
+function countTopics(sheetId: string): { total: number; pending: number } {
+  return db
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              COALESCE(SUM(CASE WHEN status <> 'done' THEN 1 ELSE 0 END), 0) AS pending
+         FROM topics
+        WHERE sheet_id = ?`,
+    )
+    .get(sheetId) as { total: number; pending: number };
+}
+
+/** A topic or sheet pays its XP once, even if it is moved back and forth. */
+function alreadyAwarded(studentId: string, refType: string, refId: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 AS seen FROM xp_events WHERE student_id = ? AND ref_type = ? AND ref_id = ?
+       UNION ALL
+       SELECT 1 AS seen FROM xp_bank WHERE student_id = ? AND ref_type = ? AND ref_id = ?
+       LIMIT 1`,
+    )
+    .get(studentId, refType, refId, studentId, refType, refId) as
+    | { seen: number }
+    | undefined;
+
+  return Boolean(row);
+}
 
 async function currentStudent() {
   const cookieStore = await headers();
@@ -78,6 +106,19 @@ export async function updateTopicStatusAction(formData: FormData): Promise<void>
   // The status change and the boss it can defeat share one transaction, so a
   // boss can never be defeated without its reward, or paid twice.
   const run = db.transaction(() => {
+    const topic = db
+      .prepare(
+        `SELECT t.status AS status, t.sheet_id AS sheet_id
+           FROM topics t
+           JOIN sheets s ON s.id = t.sheet_id
+          WHERE t.id = ? AND s.student_id = ?`,
+      )
+      .get(topicId, student.id) as { status: TopicStatus; sheet_id: string } | undefined;
+    if (!topic) return;
+
+    const before = countTopics(topic.sheet_id);
+    const wasComplete = before.total > 0 && before.pending === 0;
+
     const update = db
       .prepare(
         `UPDATE topics
@@ -89,10 +130,35 @@ export async function updateTopicStatusAction(formData: FormData): Promise<void>
 
     if (update.changes === 0) return;
 
-    const topic = db
-      .prepare("SELECT sheet_id FROM topics WHERE id = ?")
-      .get(topicId) as { sheet_id: string } | undefined;
-    if (!topic) return;
+    if (
+      status === "done" &&
+      topic.status !== "done" &&
+      !alreadyAwarded(student.id, "topic", topicId)
+    ) {
+      const revision = topic.status === "needs_revision";
+      const grant = grantXP(
+        student.id,
+        revision ? 15 : 10,
+        revision ? "topic_revision_done" : "topic_done",
+        now,
+        "topic",
+        topicId,
+      );
+      grantXpStars(student.id, grant.granted, now);
+    }
+
+    grantFirstAction(student.id, now);
+
+    const after = countTopics(topic.sheet_id);
+    const nowComplete = after.total > 0 && after.pending === 0;
+    if (
+      !wasComplete &&
+      nowComplete &&
+      !alreadyAwarded(student.id, "sheet", topic.sheet_id)
+    ) {
+      const grant = grantXP(student.id, 50, "sheet_complete", now, "sheet", topic.sheet_id);
+      grantXpStars(student.id, grant.granted, now);
+    }
 
     syncBosses(student.id, now, topic.sheet_id);
   });
@@ -102,6 +168,7 @@ export async function updateTopicStatusAction(formData: FormData): Promise<void>
   revalidatePath("/");
   revalidatePath("/arena");
   revalidatePath("/arena/progress");
+  revalidatePath("/focus");
 }
 
 /**

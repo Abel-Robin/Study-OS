@@ -26,6 +26,7 @@ export async function claimArenaQuestAction(
     reason,
     xp: 0,
     stars: 0,
+    banked: 0,
   });
 
   const student = await currentStudent();
@@ -44,5 +45,6 @@ export async function claimArenaQuestAction(
     reason: result.reason,
     xp: result.xp,
     stars: result.stars,
+    banked: result.banked,
   };
 }

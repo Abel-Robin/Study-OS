@@ -217,6 +217,17 @@ CREATE TABLE IF NOT EXISTS season_progress (
   season_xp INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (student_id, season_id)
 );
+CREATE TABLE IF NOT EXISTS xp_bank (
+  id TEXT PRIMARY KEY,
+  student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  amount INTEGER NOT NULL,
+  available_date TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  ref_type TEXT,
+  ref_id TEXT,
+  created_at TEXT NOT NULL,
+  paid_at TEXT
+);
 `;
 
 /**
@@ -245,6 +256,7 @@ CREATE INDEX IF NOT EXISTS idx_star_events_student_ref ON star_events(student_id
 CREATE INDEX IF NOT EXISTS idx_focus_sessions_student_time ON focus_sessions(student_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_group_messages_group_time ON group_messages(group_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_group_members_student ON group_members(student_id);
+CREATE INDEX IF NOT EXISTS idx_xp_bank_student_due ON xp_bank(student_id, available_date, paid_at);
 `;
 
 /**

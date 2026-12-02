@@ -1,6 +1,13 @@
 import "server-only";
 
-import { DAILY_XP_CAP, grantStarsEntry, grantXP, xpEarnedToday } from "./award-service";
+import {
+  DAILY_XP_CAP,
+  grantStarsEntry,
+  grantXP,
+  releaseBankedXp,
+  streakMultiplier,
+  xpEarnedToday,
+} from "./award-service";
 import { db } from "./db";
 import { periodBounds, questPeriodLabel, startOfDay, toDateKey, toDateTime } from "./quests";
 import type { QuestDifficulty } from "./types";
@@ -278,8 +285,10 @@ export interface ArenaQuestBoard {
   dailyLabel: string;
   weeklyLabel: string;
   monthlyLabel: string;
-  /** XP still allowed by today's cap; claims above it are paid only in part. */
+  /** XP still allowed by today's cap; anything above it waits for tomorrow. */
   remainingXp: number;
+  /** Streak multiplier the claim will be paid at. */
+  multiplier: number;
 }
 
 function readQuests(
@@ -340,6 +349,13 @@ export function getArenaQuestBoard(
 ): ArenaQuestBoard {
   ensureArenaQuests(studentId, now);
 
+  // Pay yesterday's overflow first so the counts below describe today honestly.
+  releaseBankedXp(studentId, now);
+
+  const student = db
+    .prepare("SELECT streak FROM students WHERE id = ?")
+    .get(studentId) as { streak: number } | undefined;
+
   return {
     daily: readQuests(studentId, "daily", now),
     weekly: readQuests(studentId, "weekly", now),
@@ -348,6 +364,7 @@ export function getArenaQuestBoard(
     weeklyLabel: questPeriodLabel("weekly", now),
     monthlyLabel: questPeriodLabel("monthly", now),
     remainingXp: Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now)),
+    multiplier: streakMultiplier(student?.streak ?? 0),
   };
 }
 
@@ -362,6 +379,8 @@ export interface ClaimQuestResult {
   reason: string | null;
   xp: number;
   stars: number;
+  /** XP over today's cap, queued for tomorrow. */
+  banked: number;
 }
 
 /** What the claim button shows back to the reader. */
@@ -371,6 +390,7 @@ export interface ClaimQuestState {
   reason: string | null;
   xp: number;
   stars: number;
+  banked: number;
 }
 
 /**
@@ -384,7 +404,7 @@ export function claimArenaQuest(
   now: Date = new Date(),
 ): ClaimQuestResult {
   const table = QUEST_TABLES[kind];
-  if (!table) return { ok: false, reason: "Unknown quest type.", xp: 0, stars: 0 };
+  if (!table) return { ok: false, reason: "Unknown quest type.", xp: 0, stars: 0, banked: 0 };
 
   const run = db.transaction((): ClaimQuestResult => {
     const row = db
@@ -406,15 +426,22 @@ export function claimArenaQuest(
         }
       | undefined;
 
-    if (!row) return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0 };
+    if (!row)
+      return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0, banked: 0 };
 
     const metric = metricFor(row.quest_key);
     if (!metric)
-      return { ok: false, reason: "That quest is not one of this period's.", xp: 0, stars: 0 };
+      return {
+        ok: false,
+        reason: "That quest is not one of this period's.",
+        xp: 0,
+        stars: 0,
+        banked: 0,
+      };
 
     const progress = metricValue(studentId, metric, row.period_start, row.period_end);
     if (progress < row.target) {
-      return { ok: false, reason: "That quest is not finished yet.", xp: 0, stars: 0 };
+      return { ok: false, reason: "That quest is not finished yet.", xp: 0, stars: 0, banked: 0 };
     }
 
     const claim = db
@@ -422,13 +449,19 @@ export function claimArenaQuest(
       .run(toDateTime(now), row.id);
 
     if (claim.changes === 0) {
-      return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0 };
+      return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0, banked: 0 };
     }
 
-    const grant = grantXP(studentId, row.reward_xp, `quest:${kind}`, now);
+    const grant = grantXP(studentId, row.reward_xp, `quest:${kind}`, now, kind, row.id);
     grantStarsEntry(studentId, row.reward_stars, `quest:${kind}`, kind, row.id, now);
 
-    return { ok: true, reason: null, xp: grant.granted, stars: row.reward_stars };
+    return {
+      ok: true,
+      reason: null,
+      xp: grant.granted,
+      stars: row.reward_stars,
+      banked: Math.max(0, grant.scaled - grant.granted),
+    };
   });
 
   return run();

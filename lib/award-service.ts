@@ -3,11 +3,13 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { checkStreakAchievements } from "./achievements";
 import { db } from "./db";
-import { startOfDay, toDateTime } from "./quests";
+import { addDays, startOfDay, toDateKey, toDateTime } from "./quests";
 import type { FocusSessionResult } from "./types";
 
 export const DAILY_XP_CAP = 300;
 export const XP_PER_FOCUS_MINUTE = 1;
+export const XP_PER_STAR = 10;
+export const DAILY_STAR_CAP = 30;
 
 export const RANKS = [
   "Apprentice",
@@ -146,9 +148,155 @@ export function grantStars(studentId: string, amount: number): number {
   return row?.stars_balance ?? 0;
 }
 
+/**
+ * Pays any XP clipped by the daily cap on the day it becomes available. What
+ * does not fit today stays at the front of the queue for tomorrow, so a quest
+ * claimed on a busy day is never worth less than its reward.
+ */
+export function releaseBankedXp(studentId: string, now: Date = new Date()): number {
+  const today = toDateKey(startOfDay(now));
+
+  const run = db.transaction((): number => {
+    const rows = db
+      .prepare(
+        `SELECT id, amount
+           FROM xp_bank
+          WHERE student_id = ? AND paid_at IS NULL AND available_date <= ?
+          ORDER BY available_date, created_at`,
+      )
+      .all(studentId, today) as { id: string; amount: number }[];
+
+    let released = 0;
+
+    for (const row of rows) {
+      const remaining = Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now));
+      const pay = Math.min(row.amount, remaining);
+      if (pay <= 0) break;
+
+      db.prepare(
+        "INSERT INTO xp_events (id, student_id, amount, reason, created_at) VALUES (?, ?, ?, 'banked_xp', ?)",
+      ).run(randomUUID(), studentId, pay, toDateTime(now));
+      db.prepare("UPDATE students SET xp = xp + ? WHERE id = ?").run(pay, studentId);
+
+      if (pay >= row.amount) {
+        db.prepare("UPDATE xp_bank SET amount = 0, paid_at = ? WHERE id = ?").run(
+          toDateTime(now),
+          row.id,
+        );
+      } else {
+        db.prepare("UPDATE xp_bank SET amount = amount - ? WHERE id = ?").run(pay, row.id);
+      }
+
+      released += pay;
+    }
+
+    return released;
+  });
+
+  return run();
+}
+
+/** Queues capped XP for the next day and returns the amount banked. */
+export function bankXp(
+  studentId: string,
+  amount: number,
+  reason: string,
+  now: Date = new Date(),
+  refType?: string,
+  refId?: string,
+): number {
+  const xp = Math.max(0, Math.floor(amount));
+  if (xp === 0) return 0;
+
+  db.prepare(
+    `INSERT INTO xp_bank (id, student_id, amount, available_date, reason, ref_type, ref_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    randomUUID(),
+    studentId,
+    xp,
+    toDateKey(addDays(startOfDay(now), 1)),
+    reason,
+    refType ?? null,
+    refId ?? null,
+    toDateTime(now),
+  );
+
+  return xp;
+}
+
+/**
+ * Credits one star per ten granted XP (focus time and study actions), capped at
+ * 30 a day. Fixed quest and badge payouts do not pass through here.
+ */
+export function grantXpStars(
+  studentId: string,
+  grantedXp: number,
+  now: Date = new Date(),
+): number {
+  const earned = Math.floor(Math.max(0, grantedXp) / XP_PER_STAR);
+  if (earned === 0) return 0;
+
+  const dayStart = startOfDay(now);
+  const dayEnd = addDays(dayStart, 1);
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM star_events
+        WHERE student_id = ? AND reason = 'xp_stars' AND created_at >= ? AND created_at < ?`,
+    )
+    .get(studentId, toDateTime(dayStart), toDateTime(dayEnd)) as { total: number };
+
+  const stars = Math.min(earned, Math.max(0, DAILY_STAR_CAP - row.total));
+  if (stars === 0) return 0;
+
+  db.prepare(
+    `INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
+     VALUES (?, ?, ?, 'xp_stars', NULL, NULL, ?)`,
+  ).run(randomUUID(), studentId, stars, toDateTime(now));
+  db.prepare("UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?").run(
+    stars,
+    studentId,
+  );
+
+  return stars;
+}
+
+/**
+ * The once-a-day bonus for the first study action. It is skipped when today's
+ * bonus was already paid or queued, so a fully capped day cannot collect it
+ * over and over while the ledger shows nothing.
+ */
+export function grantFirstAction(studentId: string, now: Date = new Date()): XpGrant | null {
+  const dayStart = startOfDay(now);
+  const dayEnd = addDays(dayStart, 1);
+  const seen = db
+    .prepare(
+      `SELECT 1 AS seen FROM xp_events
+        WHERE student_id = ? AND reason = 'first_action' AND created_at >= ? AND created_at < ?
+        UNION ALL
+       SELECT 1 AS seen FROM xp_bank
+        WHERE student_id = ? AND reason = 'first_action' AND created_at >= ? AND created_at < ?
+        LIMIT 1`,
+    )
+    .get(
+      studentId,
+      toDateTime(dayStart),
+      toDateTime(dayEnd),
+      studentId,
+      toDateTime(dayStart),
+      toDateTime(dayEnd),
+    ) as { seen: number } | undefined;
+
+  if (seen) return null;
+  return grantXP(studentId, 5, "first_action", now);
+}
+
 export interface XpGrant {
   baseAmount: number;
   multiplier: number;
+  /** Multiplier-adjusted amount before the daily cap. */
+  scaled: number;
   granted: number;
   remainingAfter: number;
   totalXp: number;
@@ -165,8 +313,13 @@ export function grantXP(
   baseAmount: number,
   reason: string,
   now: Date = new Date(),
+  refType?: string,
+  refId?: string,
 ): XpGrant {
   const run = db.transaction((): XpGrant => {
+    // Older overflow is paid before this grant so the queue keeps moving.
+    releaseBankedXp(studentId, now);
+
     const student = db
       .prepare("SELECT xp, streak FROM students WHERE id = ?")
       .get(studentId) as { xp: number; streak: number } | undefined;
@@ -175,6 +328,7 @@ export function grantXP(
       return {
         baseAmount,
         multiplier: 1,
+        scaled: 0,
         granted: 0,
         remainingAfter: 0,
         totalXp: 0,
@@ -195,12 +349,18 @@ export function grantXP(
       db.prepare("UPDATE students SET xp = xp + ? WHERE id = ?").run(granted, studentId);
     }
 
+    // The cap is a delay, not a cut: whatever does not fit waits for tomorrow.
+    if (scaled > granted) {
+      bankXp(studentId, scaled - granted, reason, now, refType, refId);
+    }
+
     const totalXp = student.xp + granted;
     const level = levelFromXp(totalXp);
 
     return {
       baseAmount,
       multiplier,
+      scaled,
       granted,
       remainingAfter: remaining - granted,
       totalXp,
@@ -296,8 +456,8 @@ export function recordFocusSession(
       now,
     );
 
-    const sessionStars = Math.floor(grant.granted / 10);
-    if (sessionStars > 0) grantStars(studentId, sessionStars);
+    const sessionStars = grantXpStars(studentId, grant.granted, now);
+    const firstAction = grantFirstAction(studentId, now);
 
     const unlocks = checkStreakAchievements(studentId, now);
     const achievementStars = unlocks.reduce((sum, item) => sum + item.stars, 0);
@@ -312,7 +472,7 @@ export function recordFocusSession(
       ok: true,
       reason: null,
       minutes: safeMinutes,
-      xp: grant.granted,
+      xp: grant.granted + (firstAction?.granted ?? 0),
       stars: sessionStars + achievementStars,
       multiplier: grant.multiplier,
       streak: student.streak,

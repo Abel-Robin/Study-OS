@@ -5,6 +5,7 @@ import {
   DAILY_XP_CAP,
   grantStars,
   levelProgress,
+  releaseBankedXp,
   streakMultiplier,
   xpEarnedToday,
   type LevelProgress,
@@ -150,6 +151,9 @@ const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as cons
 
 /** Everything the Arena Home screen renders, all of it read from real rows. */
 export function getArenaOverview(studentId: string, now: Date = new Date()): ArenaOverview | null {
+  // Opening Arena is enough to collect yesterday's overflow.
+  releaseBankedXp(studentId, now);
+
   const student = db
     .prepare(
       "SELECT xp, streak, longest_streak, stars_balance, prestige_count FROM students WHERE id = ?",
