@@ -56,67 +56,58 @@ function QuestCard({ quest }: { quest: ArenaQuest }) {
   );
 }
 
-/** The single quest board: three pooled dailies and the three fixed weeklies. */
+/** The single quest board: pooled dailies, fixed weeklies and fixed monthlies. */
 export function ArenaQuestBoardView({ board }: { board: ArenaQuestBoard }) {
-  const finished = [...board.daily, ...board.weekly].filter((quest) => quest.claimable).length;
+  const sections = [
+    {
+      key: "daily",
+      title: "Today’s quests",
+      subtitle: `${board.dailyLabel} · three quests, one from each band.`,
+      quests: board.daily,
+    },
+    {
+      key: "weekly",
+      title: "This week",
+      subtitle: `${board.weeklyLabel} · the same three every week, resetting on Monday.`,
+      quests: board.weekly,
+    },
+    {
+      key: "monthly",
+      title: "This month",
+      subtitle: `${board.monthlyLabel} · three long goals, resetting on the first.`,
+      quests: board.monthly,
+    },
+  ];
+
+  const finished = sections
+    .flatMap((section) => section.quests)
+    .filter((quest) => quest.claimable).length;
 
   return (
     <div className="space-y-6">
-      <section>
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="font-display text-xl text-white">Today&rsquo;s quests</h2>
-            <p className="mt-1 text-sm text-white/50">
-              {board.dailyLabel} · three quests, one from each band.
-            </p>
+      {sections.map((section) => (
+        <section key={section.key}>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl text-white">{section.title}</h2>
+              <p className="mt-1 text-sm text-white/50">{section.subtitle}</p>
+            </div>
+            {section.key === "daily" && (
+              <p className="text-xs text-white/35">
+                {finished > 0
+                  ? `${finished} finished and waiting`
+                  : "Nothing waiting — progress fills as you study"}
+              </p>
+            )}
           </div>
-          <p className="text-xs text-white/35">
-            {finished > 0
-              ? `${finished} finished and waiting`
-              : "Nothing waiting — progress fills as you study"}
-          </p>
-        </div>
 
-        <ul className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {board.daily.map((quest) => (
-            <QuestCard key={quest.id} quest={quest} />
-          ))}
-        </ul>
-      </section>
-
-      <section>
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="font-display text-xl text-white">This week</h2>
-            <p className="mt-1 text-sm text-white/50">
-              {board.weeklyLabel} · the same three every week, resetting on Monday.
-            </p>
-          </div>
-        </div>
-
-        <ul className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {board.weekly.map((quest) => (
-            <QuestCard key={quest.id} quest={quest} />
-          ))}
-        </ul>
-      </section>
-
-      <section>
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="font-display text-xl text-white">This month</h2>
-            <p className="mt-1 text-sm text-white/50">
-              {board.monthlyLabel} · three long goals, resetting on the first.
-            </p>
-          </div>
-        </div>
-
-        <ul className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {board.monthly.map((quest) => (
-            <QuestCard key={quest.id} quest={quest} />
-          ))}
-        </ul>
-      </section>
+          <ul className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {section.quests.map((quest) => (
+              <QuestCard key={quest.id} quest={quest} />
+            ))}
+          </ul>
+        </section>
+      ))}
 
       <p className="text-xs leading-relaxed text-white/30">
         Dailies are drawn from a fixed pool of twelve, so a given date always offers the same

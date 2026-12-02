@@ -9,8 +9,9 @@ export const DAILY_QUEST_XP = 20;
 export const DAILY_QUEST_STARS = 5;
 export const WEEKLY_QUEST_XP = 75;
 export const WEEKLY_QUEST_STARS = 20;
-export const MONTHLY_QUEST_XP = 150;
-export const MONTHLY_QUEST_STARS = 30;
+/** Monthly rewards stay under the 300 XP daily cap so a claim can pay in full. */
+export const MONTHLY_QUEST_XP = 200;
+export const MONTHLY_QUEST_STARS = 40;
 
 export type ArenaQuestKind = "daily" | "weekly" | "monthly";
 
@@ -38,9 +39,6 @@ interface PoolQuest {
   description: string;
   target: number;
   metric: QuestMetric;
-  /** Monthly goals pay more as they get harder; the flat kind reward is the fallback. */
-  rewardXp?: number;
-  rewardStars?: number;
 }
 
 /**
@@ -71,30 +69,9 @@ export const WEEKLY_QUEST_POOL: readonly PoolQuest[] = [
 
 /** The same three monthlies every month: one month's worth of steady work. */
 export const MONTHLY_QUEST_POOL: readonly PoolQuest[] = [
-  {
-    difficulty: "easy",
-    description: "Study on twelve different days",
-    target: 12,
-    metric: "focusDays",
-    rewardXp: MONTHLY_QUEST_XP,
-    rewardStars: MONTHLY_QUEST_STARS,
-  },
-  {
-    difficulty: "medium",
-    description: "Finish thirty focus sessions",
-    target: 30,
-    metric: "sessions",
-    rewardXp: 250,
-    rewardStars: 50,
-  },
-  {
-    difficulty: "stretch",
-    description: "Finish three whole sheets",
-    target: 3,
-    metric: "sheetsCompleted",
-    rewardXp: 350,
-    rewardStars: 70,
-  },
+  { difficulty: "easy", description: "Study on twelve different days", target: 12, metric: "focusDays" },
+  { difficulty: "medium", description: "Finish thirty focus sessions", target: 30, metric: "sessions" },
+  { difficulty: "stretch", description: "Finish three whole sheets", target: 3, metric: "sheetsCompleted" },
 ] as const;
 
 const QUEST_TABLES: Record<ArenaQuestKind, string> = {
@@ -268,8 +245,8 @@ export function ensureArenaQuests(studentId: string, now: Date = new Date()): vo
           quest.difficulty,
           quest.description,
           quest.target,
-          quest.rewardXp ?? rewards.xp,
-          quest.rewardStars ?? rewards.stars,
+          rewards.xp,
+          rewards.stars,
           bounds.start,
           bounds.end,
           questKey(quest),
@@ -354,7 +331,7 @@ function readQuests(
   });
 }
 
-/** This period's board: three dailies from the pool, three fixed weeklies. */
+/** This period's board: three pooled dailies, three fixed weeklies, three monthlies. */
 export function getArenaQuestBoard(
   studentId: string,
   now: Date = new Date(),
@@ -429,7 +406,8 @@ export function claimArenaQuest(
     if (!row) return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0 };
 
     const metric = metricFor(row.quest_key);
-    if (!metric) return { ok: false, reason: "That quest is not one of today's.", xp: 0, stars: 0 };
+    if (!metric)
+      return { ok: false, reason: "That quest is not one of this period's.", xp: 0, stars: 0 };
 
     const progress = metricValue(studentId, metric, row.period_start, row.period_end);
     if (progress < row.target) {
