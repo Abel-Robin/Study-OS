@@ -1,15 +1,15 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { ArenaQuestBoardView } from "@/components/arena/quest-board";
 import { FocusTimer } from "@/components/focus/focus-timer";
-import { QuestsTab } from "@/components/gamification/quests-tab";
 import { getAchievementOverview } from "@/lib/achievements";
+import { getArenaQuestBoard } from "@/lib/arena-quests";
 import {
   DAILY_XP_CAP,
   levelProgress,
   streakMultiplier,
   xpEarnedToday,
 } from "@/lib/award-service";
-import { getQuestBoard } from "@/lib/gamification";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 const TIER_BADGES: Record<string, string> = {
@@ -29,9 +29,9 @@ export default async function FocusPage() {
   }
 
   const hideGame = student.hide_game === 1;
-  // Hidden game elements means no quest roll-forward and no badge checks: the
-  // focus room just logs sessions.
-  const tiers = hideGame ? [] : getQuestBoard(student.id);
+  // Hidden game elements means no quests and no badge checks: the focus room
+  // just logs sessions. Otherwise the Arena board is the only quest board.
+  const board = hideGame ? null : getArenaQuestBoard(student.id);
   const achievements = hideGame ? [] : getAchievementOverview(student.id);
   const progress = levelProgress(student.xp);
   const todayXp = xpEarnedToday(student.id);
@@ -78,7 +78,7 @@ export default async function FocusPage() {
           multiplier={multiplier}
           showGame={!hideGame}
         />
-        {!hideGame && <QuestsTab student={student} tiers={tiers} />}
+        {!hideGame && board && <ArenaQuestBoardView board={board} />}
       </div>
 
       {!hideGame && (
