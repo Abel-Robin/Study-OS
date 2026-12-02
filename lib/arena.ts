@@ -6,8 +6,8 @@ import {
   grantStars,
   levelProgress,
   releaseBankedXp,
-  streakMultiplier,
   xpEarnedToday,
+  xpMultiplier,
   type LevelProgress,
 } from "./award-service";
 import { countClaimableQuests } from "./arena-quests";
@@ -139,6 +139,7 @@ export interface ArenaOverview {
   longestStreak: number;
   stars: number;
   multiplier: number;
+  comboDays: number;
   todayXp: number;
   dailyCap: number;
   focus: { minutes: number; sessions: number };
@@ -156,7 +157,7 @@ export function getArenaOverview(studentId: string, now: Date = new Date()): Are
 
   const student = db
     .prepare(
-      "SELECT xp, streak, longest_streak, stars_balance, prestige_count FROM students WHERE id = ?",
+      "SELECT xp, streak, longest_streak, stars_balance, prestige_count, combo_days FROM students WHERE id = ?",
     )
     .get(studentId) as
     | {
@@ -165,6 +166,7 @@ export function getArenaOverview(studentId: string, now: Date = new Date()): Are
         longest_streak: number;
         stars_balance: number;
         prestige_count: number;
+        combo_days: number;
       }
     | undefined;
 
@@ -227,7 +229,8 @@ export function getArenaOverview(studentId: string, now: Date = new Date()): Are
     streak: student.streak,
     longestStreak: student.longest_streak,
     stars: student.stars_balance,
-    multiplier: streakMultiplier(student.streak),
+    multiplier: xpMultiplier(student.streak, student.combo_days),
+    comboDays: student.combo_days,
     todayXp: xpEarnedToday(studentId, now),
     dailyCap: DAILY_XP_CAP,
     focus: { minutes: todayFocus.minutes, sessions: todayFocus.sessions },
@@ -243,5 +246,6 @@ export function getArenaOverview(studentId: string, now: Date = new Date()): Are
  */
 export function hasArenaNudge(studentId: string, now: Date = new Date()): boolean {
   if (getDailyReward(studentId, now).claimable) return true;
-  return countClaimableQuests(studentId, now) > 0;
+  // The nav dot must not release banked XP; page views of Arena/Focus do.
+  return countClaimableQuests(studentId, now, false) > 0;
 }

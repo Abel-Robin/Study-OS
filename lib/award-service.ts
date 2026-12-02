@@ -75,6 +75,50 @@ export function streakMultiplier(streak: number): number {
   return 1;
 }
 
+/**
+ * Combo grows with consecutive days that end with at least one quest claimed.
+ * It is the consistency half of the multiplier; the streak counts focus days.
+ */
+export function comboMultiplier(days: number): number {
+  if (days >= 7) return 1.5;
+  if (days >= 5) return 1.3;
+  if (days >= 3) return 1.2;
+  if (days >= 2) return 1.1;
+  return 1;
+}
+
+/** Streak and combo stack, but never past a doubled reward. */
+export function xpMultiplier(streak: number, comboDays: number): number {
+  const combined = streakMultiplier(streak) * comboMultiplier(comboDays);
+  return Math.min(2, Math.round(combined * 100) / 100);
+}
+
+/**
+ * Moves the combo forward when a quest is claimed. One claim a day is enough;
+ * a missed day resets it to one. Returns the new streak of days.
+ */
+export function advanceCombo(studentId: string, now: Date = new Date()): number {
+  const row = db
+    .prepare("SELECT combo_days, combo_last_date FROM students WHERE id = ?")
+    .get(studentId) as { combo_days: number; combo_last_date: string | null } | undefined;
+
+  if (!row) return 0;
+
+  const today = toDateKey(startOfDay(now));
+  if (row.combo_last_date === today) return Math.max(1, row.combo_days);
+
+  const yesterday = toDateKey(addDays(startOfDay(now), -1));
+  const days = row.combo_last_date === yesterday ? Math.max(1, row.combo_days) + 1 : 1;
+
+  db.prepare("UPDATE students SET combo_days = ?, combo_last_date = ? WHERE id = ?").run(
+    days,
+    today,
+    studentId,
+  );
+
+  return days;
+}
+
 export function xpEarnedToday(studentId: string, now: Date = new Date()): number {
   const dayStart = startOfDay(now);
   const dayEnd = new Date(dayStart);
@@ -173,19 +217,23 @@ export function releaseBankedXp(studentId: string, now: Date = new Date()): numb
       const pay = Math.min(row.amount, remaining);
       if (pay <= 0) break;
 
+      // Take the amount out of the queue before crediting it. The conditional
+      // update is the receipt, so two workers releasing at once cannot pay the
+      // same row twice.
+      const take = db
+        .prepare(
+          `UPDATE xp_bank
+              SET amount = amount - ?, paid_at = CASE WHEN amount - ? <= 0 THEN ? ELSE NULL END
+            WHERE id = ? AND paid_at IS NULL AND amount >= ?`,
+        )
+        .run(pay, pay, toDateTime(now), row.id, pay);
+
+      if (take.changes === 0) continue;
+
       db.prepare(
         "INSERT INTO xp_events (id, student_id, amount, reason, created_at) VALUES (?, ?, ?, 'banked_xp', ?)",
       ).run(randomUUID(), studentId, pay, toDateTime(now));
       db.prepare("UPDATE students SET xp = xp + ? WHERE id = ?").run(pay, studentId);
-
-      if (pay >= row.amount) {
-        db.prepare("UPDATE xp_bank SET amount = 0, paid_at = ? WHERE id = ?").run(
-          toDateTime(now),
-          row.id,
-        );
-      } else {
-        db.prepare("UPDATE xp_bank SET amount = amount - ? WHERE id = ?").run(pay, row.id);
-      }
 
       released += pay;
     }
@@ -321,8 +369,8 @@ export function grantXP(
     releaseBankedXp(studentId, now);
 
     const student = db
-      .prepare("SELECT xp, streak FROM students WHERE id = ?")
-      .get(studentId) as { xp: number; streak: number } | undefined;
+      .prepare("SELECT xp, streak, combo_days FROM students WHERE id = ?")
+      .get(studentId) as { xp: number; streak: number; combo_days: number } | undefined;
 
     if (!student) {
       return {
@@ -337,7 +385,7 @@ export function grantXP(
       };
     }
 
-    const multiplier = streakMultiplier(student.streak);
+    const multiplier = xpMultiplier(student.streak, student.combo_days);
     const scaled = Math.round(Math.max(0, baseAmount) * multiplier);
     const remaining = Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now));
     const granted = Math.min(scaled, remaining);

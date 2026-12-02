@@ -1,11 +1,17 @@
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { claimDailyRewardAction } from "@/app/actions/arena";
+import { claimDailyRewardAction, prestigeAction, undoPrestigeAction } from "@/app/actions/arena";
 import { BossCard } from "@/components/arena/boss-card";
 import { equippedItems, PlayerAvatar, PlayerBanner } from "@/components/arena/player-look";
 import { getArenaOverview } from "@/lib/arena";
 import { getBossBoard } from "@/lib/bosses";
+import {
+  getPrestigeState,
+  PRESTIGE_LEVEL,
+  PRESTIGE_MAX,
+  PRESTIGE_STARS,
+} from "@/lib/prestige";
 import { getShopState } from "@/lib/shop";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
@@ -42,6 +48,7 @@ export default async function ArenaHomePage() {
 
   const shop = getShopState(student.id);
   const look = shop ? equippedItems(shop) : null;
+  const prestigeState = getPrestigeState(student.id);
 
   const { progress, reward, activity, focus, sheets } = overview;
   const bossBoard = getBossBoard(student.id).slice(0, 3);
@@ -97,6 +104,11 @@ export default async function ArenaHomePage() {
             <span className="rounded-full border border-white/10 bg-ink-900/60 px-3 py-1.5 text-white/60">
               {overview.streak} day streak
             </span>
+            {overview.comboDays > 1 && (
+              <span className="rounded-full border border-white/10 bg-ink-900/60 px-3 py-1.5 text-white/60">
+                {overview.comboDays} day combo
+              </span>
+            )}
             <span className="rounded-full border border-white/10 bg-ink-900/60 px-3 py-1.5 text-white/60">
               ×{overview.multiplier.toFixed(1)} XP
             </span>
@@ -127,6 +139,53 @@ export default async function ArenaHomePage() {
           </div>
         </div>
       </section>
+
+      {prestigeState &&
+        (prestigeState.level >= PRESTIGE_LEVEL || prestigeState.event) && (
+          <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="max-w-lg">
+                <h2 className="font-display text-xl text-white">Prestige</h2>
+                <p className="mt-1 text-sm leading-relaxed text-white/50">
+                  {prestigeState.level >= PRESTIGE_LEVEL
+                    ? `Level ${PRESTIGE_LEVEL} is the top. Spend ${PRESTIGE_STARS} stars to start the desk again and keep the badge.`
+                    : "A recent prestige is still open for a week."}{" "}
+                  Prestige {prestigeState.count} of {PRESTIGE_MAX}.
+                </p>
+              </div>
+
+              {prestigeState.event ? (
+                <form action={undoPrestigeAction}>
+                  <button
+                    type="submit"
+                    className="rounded-xl border border-white/15 px-4 py-2 text-sm text-white/75 transition hover:bg-white/10 hover:text-white"
+                  >
+                    Undo prestige
+                  </button>
+                  <p className="mt-1.5 max-w-[14rem] text-right text-[0.65rem] text-white/35">
+                    Restores your XP and {prestigeState.event.starsSpent} stars until{" "}
+                    {prestigeState.event.undoEndsAt.slice(0, 10)}.
+                  </p>
+                </form>
+              ) : prestigeState.eligible ? (
+                <form action={prestigeAction}>
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-ember-400 px-4 py-2 text-sm font-semibold text-ink-950 transition hover:bg-ember-300"
+                  >
+                    Prestige for {PRESTIGE_STARS} stars
+                  </button>
+                </form>
+              ) : (
+                <span className="rounded-xl border border-white/10 px-4 py-2 text-sm text-white/45">
+                  {prestigeState.count >= PRESTIGE_MAX
+                    ? "All five prestiges done"
+                    : `Needs ${PRESTIGE_STARS} stars`}
+                </span>
+              )}
+            </div>
+          </section>
+        )}
 
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Tile

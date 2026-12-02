@@ -217,6 +217,14 @@ CREATE TABLE IF NOT EXISTS season_progress (
   season_xp INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (student_id, season_id)
 );
+CREATE TABLE IF NOT EXISTS prestige_events (
+  id TEXT PRIMARY KEY,
+  student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  xp_before INTEGER NOT NULL,
+  stars_spent INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  undone_at TEXT
+);
 CREATE TABLE IF NOT EXISTS xp_bank (
   id TEXT PRIMARY KEY,
   student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
@@ -236,6 +244,8 @@ CREATE TABLE IF NOT EXISTS xp_bank (
  */
 const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
   { table: "students", column: "prestige_count", ddl: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "students", column: "combo_days", ddl: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "students", column: "combo_last_date", ddl: "TEXT" },
   { table: "students", column: "hide_game", ddl: "INTEGER NOT NULL DEFAULT 0" },
   { table: "xp_events", column: "kind", ddl: "TEXT" },
   { table: "xp_events", column: "base_amount", ddl: "INTEGER" },
@@ -257,6 +267,7 @@ CREATE INDEX IF NOT EXISTS idx_focus_sessions_student_time ON focus_sessions(stu
 CREATE INDEX IF NOT EXISTS idx_group_messages_group_time ON group_messages(group_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_group_members_student ON group_members(student_id);
 CREATE INDEX IF NOT EXISTS idx_xp_bank_student_due ON xp_bank(student_id, available_date, paid_at);
+CREATE INDEX IF NOT EXISTS idx_prestige_events_student ON prestige_events(student_id, created_at);
 `;
 
 /**

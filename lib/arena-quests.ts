@@ -1,12 +1,13 @@
 import "server-only";
 
 import {
+  advanceCombo,
   DAILY_XP_CAP,
   grantStarsEntry,
   grantXP,
   releaseBankedXp,
-  streakMultiplier,
   xpEarnedToday,
+  xpMultiplier,
 } from "./award-service";
 import { db } from "./db";
 import { periodBounds, questPeriodLabel, startOfDay, toDateKey, toDateTime } from "./quests";
@@ -346,15 +347,17 @@ function readQuests(
 export function getArenaQuestBoard(
   studentId: string,
   now: Date = new Date(),
+  options: { release?: boolean } = {},
 ): ArenaQuestBoard {
   ensureArenaQuests(studentId, now);
 
   // Pay yesterday's overflow first so the counts below describe today honestly.
-  releaseBankedXp(studentId, now);
+  // Read-only callers (the nav dot) skip this so a page view cannot write.
+  if (options.release !== false) releaseBankedXp(studentId, now);
 
   const student = db
-    .prepare("SELECT streak FROM students WHERE id = ?")
-    .get(studentId) as { streak: number } | undefined;
+    .prepare("SELECT streak, combo_days FROM students WHERE id = ?")
+    .get(studentId) as { streak: number; combo_days: number } | undefined;
 
   return {
     daily: readQuests(studentId, "daily", now),
@@ -364,12 +367,16 @@ export function getArenaQuestBoard(
     weeklyLabel: questPeriodLabel("weekly", now),
     monthlyLabel: questPeriodLabel("monthly", now),
     remainingXp: Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now)),
-    multiplier: streakMultiplier(student?.streak ?? 0),
+    multiplier: xpMultiplier(student?.streak ?? 0, student?.combo_days ?? 0),
   };
 }
 
-export function countClaimableQuests(studentId: string, now: Date = new Date()): number {
-  const board = getArenaQuestBoard(studentId, now);
+export function countClaimableQuests(
+  studentId: string,
+  now: Date = new Date(),
+  release = true,
+): number {
+  const board = getArenaQuestBoard(studentId, now, { release });
   return [...board.daily, ...board.weekly, ...board.monthly].filter((quest) => quest.claimable)
     .length;
 }
@@ -451,6 +458,9 @@ export function claimArenaQuest(
     if (claim.changes === 0) {
       return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0, banked: 0 };
     }
+
+    // Claiming today's quest is what keeps the combo alive.
+    advanceCombo(studentId, now);
 
     const grant = grantXP(studentId, row.reward_xp, `quest:${kind}`, now, kind, row.id);
     grantStarsEntry(studentId, row.reward_stars, `quest:${kind}`, kind, row.id, now);

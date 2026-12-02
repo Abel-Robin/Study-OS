@@ -2,8 +2,10 @@ import Link from "next/link";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { sendGroupMessageAction } from "@/app/actions/groups";
+import { claimRaidAction } from "@/app/actions/raids";
 import { levelProgress } from "@/lib/award-service";
 import { db } from "@/lib/db";
+import { getGroupRaid, RAID_REWARD_STARS, RAID_REWARD_XP } from "@/lib/raids";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 interface GroupRow {
@@ -66,6 +68,8 @@ export default async function GroupPage({
     )
     .all(id) as MemberRow[];
 
+  const raid = student.hide_game === 1 ? null : getGroupRaid(id, student.id);
+
   const messages = (
     db
       .prepare(
@@ -101,6 +105,72 @@ export default async function GroupPage({
           </p>
         </div>
       </header>
+
+      {raid && (
+        <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="max-w-xl">
+              <h2 className="font-display text-xl text-white">Weekly raid</h2>
+              <p className="mt-1 text-sm leading-relaxed text-white/50">
+                Finish {raid.target} topics together this week. Everyone who helped can claim{" "}
+                {RAID_REWARD_XP} XP and {RAID_REWARD_STARS} stars.
+              </p>
+            </div>
+            {raid.myClaimed ? (
+              <span className="rounded-xl border border-emerald-400/25 bg-emerald-400/10 px-4 py-2 text-sm text-emerald-200">
+                Reward claimed
+              </span>
+            ) : raid.canClaim ? (
+              <form action={claimRaidAction}>
+                <input type="hidden" name="groupId" value={group.id} />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-ember-400 px-4 py-2 text-sm font-semibold text-ink-950 transition hover:bg-ember-300"
+                >
+                  Claim {RAID_REWARD_XP} XP
+                </button>
+              </form>
+            ) : (
+              <span className="rounded-xl border border-white/10 px-4 py-2 text-sm text-white/45">
+                {raid.progress}/{raid.target} topics
+              </span>
+            )}
+          </div>
+
+          <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/10">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-ember-500 via-ember-400 to-ember-300"
+              style={{ width: `${Math.min(100, Math.round((raid.progress / Math.max(1, raid.target)) * 100))}%` }}
+            />
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-end justify-between gap-3 text-xs text-white/45">
+            <span>
+              {raid.complete
+                ? "The raid is done — claim your share."
+                : `${Math.max(0, raid.target - raid.progress)} topics to go this week.`}
+            </span>
+            <span>You finished {raid.myTopics} this week.</span>
+          </div>
+
+          <ul className="mt-3 grid gap-1.5 sm:grid-cols-2">
+            {raid.contributions.map((member) => (
+              <li
+                key={member.studentId}
+                className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-ink-900/60 px-3 py-1.5 text-xs"
+              >
+                <span className="min-w-0 truncate text-white/75">
+                  {member.isSelf ? "You" : member.name}
+                </span>
+                <span className="shrink-0 text-white/40">
+                  {member.topics} topic{member.topics === 1 ? "" : "s"}
+                  {member.claimed ? " · claimed" : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_16rem]">
         <section className="flex flex-col rounded-3xl border border-white/10 bg-white/[0.03] p-5">
