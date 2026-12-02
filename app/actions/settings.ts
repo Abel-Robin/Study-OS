@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
-import { db } from "@/lib/db";
+import { runSqlExec } from "@/lib/db";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 async function currentStudent() {
@@ -16,7 +16,7 @@ export async function setHideGameAction(formData: FormData): Promise<void> {
   if (!student) return;
 
   const hidden = formData.get("hideGame") === "on" ? 1 : 0;
-  db.prepare("UPDATE students SET hide_game = ? WHERE id = ?").run(hidden, student.id);
+  await runSqlExec("UPDATE students SET hide_game = ? WHERE id = ?", [hidden, student.id]);
 
   revalidatePath("/", "layout");
 }

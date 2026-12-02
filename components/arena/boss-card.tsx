@@ -2,11 +2,9 @@ import type { BossBoardItem, BossState } from "@/lib/bosses";
 import { BOSS_STATE_LABELS } from "@/lib/bosses";
 
 const STATE_STYLES: Record<BossState, string> = {
-  dormant: "border-white/15 bg-white/[0.04] text-white/50",
-  engaged: "border-ember-400/40 bg-ember-400/10 text-ember-200",
-  enraged: "border-rose-400/40 bg-rose-400/10 text-rose-200",
+  active: "border-ember-400/40 bg-ember-400/10 text-ember-200",
   defeated: "border-emerald-400/40 bg-emerald-400/10 text-emerald-200",
-  resurrected: "border-sky-400/40 bg-sky-400/10 text-sky-200",
+  revived: "border-sky-400/40 bg-sky-400/10 text-sky-200",
 };
 
 function examHint(boss: BossBoardItem): string | null {
@@ -53,6 +51,15 @@ export function BossCard({ boss }: { boss: BossBoardItem }) {
           {boss.done}/{boss.total} topics done{hint ? ` · ${hint}` : ""}
         </span>
       </div>
+
+      {boss.state === "revived" && boss.revivalsPaid < 3 && (
+        <p className="mt-2 text-xs text-sky-200/80">
+          Revived · paid {boss.revivalsPaid}/3 this season
+        </p>
+      )}
+      {(boss.state === "revived" || boss.state === "defeated") && boss.revivalsPaid >= 3 && (
+        <p className="mt-2 text-xs text-emerald-200/80">Boss revived and practised</p>
+      )}
     </article>
   );
 }

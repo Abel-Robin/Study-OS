@@ -23,3 +23,9 @@ export const RAID = {
   rewardXp: 40,
   rewardStars: 20,
 } as const;
+
+export const BOSS_REVIVAL = {
+  paidPerSeason: 3,
+  rewardXp: 25,
+  rewardStars: 10,
+} as const;

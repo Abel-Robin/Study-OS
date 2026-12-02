@@ -6,6 +6,7 @@ import {
   equipShopItemAction,
 } from "@/app/actions/shop";
 import { getStudent, readSessionCookie } from "@/lib/session";
+import { getCurrentSeason } from "@/lib/seasons";
 import {
   CATEGORY_LABELS,
   findShopItem,
@@ -80,18 +81,22 @@ function Preview({ item }: { item: ShopItemView }) {
   );
 }
 
-function ItemCard({ item }: { item: ShopItemView }) {
+function ItemCard({ item, seasonalNow = false }: { item: ShopItemView; seasonalNow?: boolean }) {
+  const displayPrice = seasonalNow && item.seasonalPrice != null ? item.seasonalPrice : item.price;
   return (
     <article className="flex flex-col justify-between rounded-2xl border border-white/10 bg-ink-900/60 p-4">
       <div>
         <Preview item={item} />
         <p className="mt-3 text-sm font-semibold text-white">{item.name}</p>
         <p className="mt-1 text-xs leading-relaxed text-white/45">{item.description}</p>
+        {item.seasonal && item.requiredTier != null && (
+          <p className="mt-1 text-[0.65rem] text-white/35">Tier {item.requiredTier}+</p>
+        )}
       </div>
 
       <div className="mt-3 flex items-center justify-between gap-2">
         <span className="text-xs text-white/50">
-          {item.equipped ? "Worn" : item.owned ? "Owned" : item.price === 0 ? "Free" : `${item.price} stars`}
+          {item.equipped ? "Worn" : item.owned ? "Owned" : displayPrice === 0 ? "Free" : `${displayPrice} stars`}
         </span>
 
         {item.equipped ? (
@@ -116,7 +121,7 @@ function ItemCard({ item }: { item: ShopItemView }) {
               disabled={!item.affordable}
               className="rounded-xl bg-ember-400 px-3 py-1.5 text-xs font-semibold text-ink-950 transition hover:bg-ember-300 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-white/35"
             >
-              {item.price === 0 ? "Get" : item.affordable ? "Buy" : "Need stars"}
+              {displayPrice === 0 ? "Get" : item.affordable ? "Buy" : "Need stars"}
             </button>
           </form>
         )}
@@ -133,10 +138,16 @@ export default async function ArenaShopPage() {
     redirect("/");
   }
 
-  const shop = getShopState(student.id);
+  const [shop, season] = await Promise.all([
+    getShopState(student.id),
+    getCurrentSeason(new Date()),
+  ]);
   if (!shop) {
     redirect("/");
   }
+  const seasonalItems = shop.items.filter(
+    (item) => item.seasonal && item.introducedSeason === season.number,
+  );
 
   const wornNames = [
     shop.equipped.title,
@@ -193,6 +204,20 @@ export default async function ArenaShopPage() {
           </div>
         </div>
       </section>
+
+      {seasonalItems.length > 0 && (
+        <section>
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <h3 className="font-display text-lg text-white">Seasonal</h3>
+            <p className="text-xs text-white/35">This season only, at a discount.</p>
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {seasonalItems.map((item) => (
+              <ItemCard key={item.key} item={item} seasonalNow />
+            ))}
+          </div>
+        </section>
+      )}
 
       {SECTIONS.map((section) => {
         const items = shop.items.filter((item) => item.category === section.category);

@@ -2,14 +2,22 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { setHideGameAction } from "@/app/actions/settings";
 import { getStudent, readSessionCookie } from "@/lib/session";
+import { DataCard } from "@/components/settings/data-card";
 
-export default async function SettingsPage() {
+export default async function SettingsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ restored?: string }>;
+}) {
   const cookieStore = await headers();
   const student = await getStudent(await readSessionCookie(cookieStore.get("cookie")));
 
   if (!student) {
     redirect("/");
   }
+
+  const params = (await searchParams) ?? {};
+  const restored = params.restored === "1";
 
   return (
     <div className="space-y-6">
@@ -49,6 +57,14 @@ export default async function SettingsPage() {
           </button>
         </form>
       </section>
+
+      {restored && (
+        <p className="rounded-2xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-3 text-sm text-emerald-100">
+          Desk restored.
+        </p>
+      )}
+
+      <DataCard lastExportedAt={student.last_exported_at} />
     </div>
   );
 }

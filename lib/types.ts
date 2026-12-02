@@ -18,6 +18,9 @@ export interface Student {
   streak_freezes: number;
   prestige_count: number;
   hide_game: number;
+  combo_days: number;
+  combo_last_date: string | null;
+  last_exported_at: string | null;
 }
 
 export interface QuestView {

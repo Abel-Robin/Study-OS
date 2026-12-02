@@ -2,13 +2,12 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { grantStarsEntry, grantXP } from "./award-service";
-import { db } from "./db";
+import { runSql, runSqlOne, runSqlExec } from "./db";
+import { BOSS_REVIVAL } from "./gamification";
+import { getCurrentSeason } from "./seasons";
 import { startOfDay, toDateTime } from "./quests";
 
-/**
- * Curated boss names. A sheet always gets the same name, so a boss never
- * changes identity between visits.
- */
+/** Curated boss names. */
 export const BOSS_NAMES: readonly string[] = [
   "The Blank Page",
   "Margin Notes",
@@ -27,14 +26,12 @@ export const BOSS_NAMES: readonly string[] = [
 export const BOSS_XP_REWARD = 50;
 export const BOSS_STAR_REWARD = 25;
 
-export type BossState = "dormant" | "engaged" | "enraged" | "defeated" | "resurrected";
+export type BossState = "active" | "defeated" | "revived";
 
 export const BOSS_STATE_LABELS: Record<BossState, string> = {
-  dormant: "Dormant",
-  engaged: "Engaged",
-  enraged: "Enraged",
+  active: "Active",
   defeated: "Defeated",
-  resurrected: "Resurrected",
+  revived: "Revived",
 };
 
 export function bossNameForSheet(sheetId: string): string {
@@ -56,25 +53,30 @@ interface SheetBossRow {
   boss_name: string | null;
   max_hp: number | null;
   defeated_at: string | null;
+  revival_count: number | null;
+  revivals_paid_this_season: number | null;
+  last_revived_at: string | null;
+  last_revival_season: string | null;
+  state: string | null;
   trophies: number;
 }
 
-function sheetBossRows(studentId: string): SheetBossRow[] {
-  return db
-    .prepare(
-      `SELECT s.id AS sheet_id, s.subject, s.title, s.exam_date,
-              (SELECT COUNT(*) FROM topics t WHERE t.sheet_id = s.id) AS total,
-              (SELECT COUNT(*) FROM topics t WHERE t.sheet_id = s.id AND t.status = 'done') AS done,
-              b.id AS boss_id, b.name AS boss_name, b.max_hp, b.defeated_at,
-              (SELECT COUNT(*) FROM inventory i
-                WHERE i.student_id = s.student_id
-                  AND i.item_key = 'trophy:' || b.id) AS trophies
-         FROM sheets s
-         LEFT JOIN bosses b ON b.sheet_id = s.id
-        WHERE s.student_id = ?
-        ORDER BY s.created_at DESC`,
-    )
-    .all(studentId) as SheetBossRow[];
+async function sheetBossRows(studentId: string): Promise<SheetBossRow[]> {
+  return (await runSql<SheetBossRow>(
+    `SELECT s.id AS sheet_id, s.subject, s.title, s.exam_date,
+            (SELECT COUNT(*) FROM topics t WHERE t.sheet_id = s.id) AS total,
+            (SELECT COUNT(*) FROM topics t WHERE t.sheet_id = s.id AND t.status = 'done') AS done,
+            b.id AS boss_id, b.name AS boss_name, b.max_hp, b.defeated_at,
+            b.revival_count, b.revivals_paid_this_season, b.last_revived_at, b.last_revival_season, b.state,
+            (SELECT COUNT(*) FROM inventory i
+              WHERE i.student_id = s.student_id
+                AND i.item_key = 'trophy:' || b.id) AS trophies
+       FROM sheets s
+       LEFT JOIN bosses b ON b.sheet_id = s.id
+      WHERE s.student_id = ?
+      ORDER BY s.created_at DESC`,
+    [studentId],
+  )) as SheetBossRow[];
 }
 
 function daysUntil(examDate: string | null, now: Date): number | null {
@@ -85,83 +87,110 @@ function daysUntil(examDate: string | null, now: Date): number | null {
   return Math.round((exam.getTime() - startOfDay(now).getTime()) / 86_400_000);
 }
 
-/**
- * Brings boss rows in line with the sheets: one boss per sheet that has topics,
- * HP of 100 per topic, a defeat (and its reward) the first time every topic is
- * done, and a resurrection when a finished sheet gets a new topic.
- *
- * Pass `sheetId` to reconcile a single sheet inside the transaction that just
- * changed it. Repeated calls are safe: a defeat only pays out when the
- * `defeated_at` update actually flips a row.
- */
-export function syncBosses(
-  studentId: string,
-  now: Date = new Date(),
-  sheetId?: string,
-): void {
-  const run = db.transaction(() => {
-    const rows = sheetBossRows(studentId).filter(
-      (row) => !sheetId || row.sheet_id === sheetId,
-    );
+export async function syncBosses(studentId: string, now: Date = new Date(), sheetId?: string): Promise<void> {
+  const rows = (await sheetBossRows(studentId)).filter((row) => !sheetId || row.sheet_id === sheetId);
+  const seasonKey = String((await getCurrentSeason(now)).number);
 
-    for (const row of rows) {
-      if (row.total === 0) continue;
+    await Promise.all(
+      rows.map(async (row) => {
+      if (row.total === 0) return;
 
       const maxHp = 100 * row.total;
       let bossId = row.boss_id;
 
       if (!bossId) {
-        db.prepare(
-          `INSERT OR IGNORE INTO bosses
-             (id, sheet_id, student_id, name, max_hp, defeated_at, created_at)
-           VALUES (?, ?, ?, ?, ?, NULL, ?)`,
-        ).run(
-          randomUUID(),
-          row.sheet_id,
-          studentId,
-          bossNameForSheet(row.sheet_id),
-          maxHp,
-          toDateTime(now),
+        await runSqlExec(
+          `INSERT INTO bosses
+             (id, sheet_id, student_id, name, max_hp, defeated_at, created_at, revival_count, revivals_paid_this_season, state)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, 0, 0, 'active')
+           ON CONFLICT (sheet_id) DO NOTHING`,
+          [randomUUID(), row.sheet_id, studentId, bossNameForSheet(row.sheet_id), maxHp, toDateTime(now)],
         );
-        const created = db
-          .prepare("SELECT id FROM bosses WHERE sheet_id = ?")
-          .get(row.sheet_id) as { id: string } | undefined;
+        const created = (await runSqlOne<{ id: string }>(
+          "SELECT id FROM bosses WHERE sheet_id = ?",
+          [row.sheet_id],
+        )) as { id: string } | undefined;
         bossId = created?.id ?? null;
-        if (!bossId) continue;
+        if (!bossId) return;
       } else if (row.max_hp !== maxHp) {
-        db.prepare("UPDATE bosses SET max_hp = ? WHERE id = ?").run(maxHp, bossId);
+        await runSqlExec("UPDATE bosses SET max_hp = ? WHERE id = ?", [maxHp, bossId]);
       }
 
       const allDone = row.done >= row.total;
+      const revivalCount = row.revival_count ?? 0;
+      const revivalsPaid = row.revivals_paid_this_season ?? 0;
+      const state = row.state ?? "active";
 
-      if (allDone && !row.defeated_at) {
-        const claim = db
-          .prepare("UPDATE bosses SET defeated_at = ? WHERE id = ? AND defeated_at IS NULL")
-          .run(toDateTime(now), bossId);
+      if (allDone) {
+        if (!row.defeated_at) {
+          const claim = await runSql(
+            "UPDATE bosses SET defeated_at = ?, state = 'defeated' WHERE id = ? AND defeated_at IS NULL RETURNING id",
+            [toDateTime(now), bossId],
+          );
 
-        if (claim.changes > 0) {
-          // The trophy is the receipt: a boss pays once in its life, so
-          // resurrecting it and defeating it again is worth nothing extra.
-          const trophy = db
-            .prepare(
-              `INSERT OR IGNORE INTO inventory (id, student_id, item_key, acquired_at)
-               VALUES (?, ?, ?, ?)`,
-            )
-            .run(randomUUID(), studentId, `trophy:${bossId}`, toDateTime(now));
+          if (claim.length > 0) {
+            const trophy = await runSql(
+              `INSERT INTO inventory (id, student_id, item_key, acquired_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT (student_id, item_key) DO NOTHING
+               RETURNING id`,
+              [randomUUID(), studentId, `trophy:${bossId}`, toDateTime(now)],
+            );
 
-          if (trophy.changes > 0) {
-            grantXP(studentId, BOSS_XP_REWARD, "boss_defeat", now);
-            grantStarsEntry(studentId, BOSS_STAR_REWARD, "boss_defeat", "boss", bossId, now);
+            if (trophy.length > 0) {
+              await grantXP(studentId, BOSS_XP_REWARD, "boss_defeat", now);
+              await grantStarsEntry(studentId, BOSS_STAR_REWARD, "boss_defeat", "boss", bossId, now);
+            }
+          }
+        } else {
+          // Revived boss has reached zero again.
+          if (state === "revived") {
+            let paidThisSeason = revivalsPaid;
+            if (row.last_revival_season !== seasonKey) {
+              paidThisSeason = 0;
+              await runSqlExec("UPDATE bosses SET revivals_paid_this_season = 0, last_revival_season = ? WHERE id = ?", [
+                seasonKey,
+                bossId,
+              ]);
+            }
+
+            if (paidThisSeason < BOSS_REVIVAL.paidPerSeason) {
+              const refId = `${bossId}:${revivalCount}`;
+              const seen = await runSqlOne<{ seen: number }>(
+                "SELECT 1 AS seen FROM xp_events WHERE student_id = ? AND reason = 'boss_revived' AND ref_id = ? LIMIT 1",
+                [studentId, refId],
+              );
+              if (!seen) {
+                await grantXP(studentId, BOSS_REVIVAL.rewardXp, "boss_revived", now, {
+                  refType: "boss",
+                  refId,
+                });
+                await grantStarsEntry(studentId, BOSS_REVIVAL.rewardStars, "boss_revived", "boss", bossId, now);
+                await runSqlExec("UPDATE bosses SET revivals_paid_this_season = revivals_paid_this_season + 1 WHERE id = ?", [bossId]);
+              }
+            }
+
+            await runSqlExec("UPDATE bosses SET state = 'defeated', defeated_at = COALESCE(defeated_at, ?) WHERE id = ?", [toDateTime(now), bossId]);
+          } else {
+            await runSqlExec("UPDATE bosses SET state = 'defeated' WHERE id = ?", [bossId]);
           }
         }
-      } else if (!allDone && row.defeated_at) {
-        // A new topic woke the boss back up; the trophy stays in the collection.
-        db.prepare("UPDATE bosses SET defeated_at = NULL WHERE id = ?").run(bossId);
+      } else if (row.defeated_at) {
+        await runSqlExec(
+          `UPDATE bosses
+              SET defeated_at = NULL,
+                  state = 'revived',
+                  revival_count = revival_count + 1,
+                  last_revived_at = ?,
+                  last_revival_season = COALESCE(last_revival_season, ?)
+            WHERE id = ?`,
+          [toDateTime(now), seasonKey, bossId],
+        );
+      } else {
+        await runSqlExec("UPDATE bosses SET state = CASE WHEN state = 'revived' THEN 'revived' ELSE 'active' END WHERE id = ?", [bossId]);
       }
-    }
-  });
-
-  run();
+    }),
+  );
 }
 
 export interface BossBoardItem {
@@ -177,38 +206,45 @@ export interface BossBoardItem {
   total: number;
   examDate: string | null;
   daysToExam: number | null;
+  revivalCount: number;
+  revivalsPaid: number;
+  practised: boolean;
 }
 
-function stateFor(row: SheetBossRow, daysToExam: number | null): BossState {
-  if (row.defeated_at) return "defeated";
-  if (row.trophies > 0) return "resurrected";
-  if (row.done === 0) return "dormant";
-  if (daysToExam !== null && daysToExam >= 0 && daysToExam <= 7) return "enraged";
-  return "engaged";
+function stateFor(row: SheetBossRow): BossState {
+  if (row.state === "revived") return "revived";
+  if (row.defeated_at || row.state === "defeated") return "defeated";
+  return "active";
 }
 
-/** Every boss belonging to this student, already reconciled with its sheet. */
-export function getBossBoard(studentId: string, now: Date = new Date()): BossBoardItem[] {
-  syncBosses(studentId, now);
-
-  return sheetBossRows(studentId)
+export async function getBossBoard(studentId: string, now: Date = new Date()): Promise<BossBoardItem[]> {
+  return (await sheetBossRows(studentId))
     .filter((row) => row.boss_id !== null && row.total > 0)
     .map((row) => {
       const daysToExam = daysUntil(row.exam_date, now);
       const maxHp = row.max_hp ?? 100 * row.total;
+      const done = row.done;
+      const total = row.total;
+      const notDone = Math.max(0, total - done);
+      const hp = Math.max(0, 100 * notDone);
+      const revivalsPaid = row.revivals_paid_this_season ?? 0;
       return {
         bossId: row.boss_id as string,
         sheetId: row.sheet_id,
         sheetTitle: row.title,
         subject: row.subject,
         name: row.boss_name ?? bossNameForSheet(row.sheet_id),
-        state: stateFor(row, daysToExam),
-        maxHp,
-        hp: Math.max(0, maxHp - 100 * row.done),
-        done: row.done,
-        total: row.total,
+        state: stateFor(row),
+        maxHp: Math.max(maxHp, 100),
+        hp,
+        done,
+        total,
         examDate: row.exam_date,
         daysToExam,
+        revivalCount: row.revival_count ?? 0,
+        revivalsPaid,
+        practised: revivalsPaid >= BOSS_REVIVAL.paidPerSeason,
       };
     });
 }
+

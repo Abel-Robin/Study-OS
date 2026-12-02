@@ -1,8 +1,8 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { createSheetAction } from "@/app/actions/sheets";
-import { SheetCard, type TopicSummary } from "@/components/sheets/sheet-card";
-import { db } from "@/lib/db";
+import Link from "next/link";
+import { runSql } from "@/lib/db";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 interface SheetRow {
@@ -10,10 +10,6 @@ interface SheetRow {
   subject: string;
   title: string;
   exam_date: string | null;
-}
-
-interface TopicRow extends TopicSummary {
-  sheet_id: string;
 }
 
 export default async function SheetsPage() {
@@ -24,28 +20,10 @@ export default async function SheetsPage() {
     redirect("/");
   }
 
-  const sheets = db
-    .prepare(
-      "SELECT id, subject, title, exam_date FROM sheets WHERE student_id = ? ORDER BY created_at DESC",
-    )
-    .all(student.id) as SheetRow[];
-
-  const topics = db
-    .prepare(
-      `SELECT t.id, t.sheet_id, t.title, t.status
-         FROM topics t
-         JOIN sheets s ON s.id = t.sheet_id
-        WHERE s.student_id = ?
-        ORDER BY t.updated_at DESC`,
-    )
-    .all(student.id) as TopicRow[];
-
-  const topicsBySheet = new Map<string, TopicRow[]>();
-  for (const topic of topics) {
-    const bucket = topicsBySheet.get(topic.sheet_id) ?? [];
-    bucket.push(topic);
-    topicsBySheet.set(topic.sheet_id, bucket);
-  }
+  const sheets = (await runSql<SheetRow>(
+    "SELECT id, subject, title, exam_date FROM sheets WHERE student_id = ? ORDER BY created_at DESC",
+    [student.id],
+  )) as SheetRow[];
 
   return (
     <div className="space-y-6">
@@ -56,7 +34,7 @@ export default async function SheetsPage() {
             Every subject, one board.
           </h1>
           <p className="mt-2 text-sm text-white/50">
-            Move a topic through revision here or on the dashboard — it is the same data.
+            Open a sheet to add chapters, flashcards and past papers.
           </p>
         </div>
         <details className="rounded-2xl border border-white/10 bg-white/[0.035]">
@@ -97,17 +75,27 @@ export default async function SheetsPage() {
       {sheets.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-white/15 p-10 text-center">
           <p className="text-sm text-white/60">
-            No sheets yet. Create your first subject sheet to start tracking topics.
+            No sheets yet. Create your first subject sheet to start tracking chapters.
           </p>
         </div>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-2">
           {sheets.map((sheet) => (
-            <SheetCard
+            <Link
               key={sheet.id}
-              sheet={sheet}
-              topics={topicsBySheet.get(sheet.id) ?? []}
-            />
+              href={`/sheets/${sheet.id}`}
+              className="flex h-full flex-col rounded-3xl border border-white/10 bg-white/[0.035] p-5 transition hover:border-white/25"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span className="rounded-full bg-ember-400/15 px-2.5 py-1 text-[0.65rem] font-semibold uppercase tracking-wider text-ember-300">
+                    {sheet.subject}
+                  </span>
+                  <h3 className="mt-3 text-lg font-semibold text-white">{sheet.title}</h3>
+                  <p className="mt-1 text-xs text-white/45">{sheet.exam_date ? new Date(sheet.exam_date + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : ""}</p>
+                </div>
+              </div>
+            </Link>
           ))}
         </div>
       )}

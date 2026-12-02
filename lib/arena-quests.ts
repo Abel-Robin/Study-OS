@@ -10,7 +10,7 @@ import {
   xpEarnedToday,
   xpMultiplier,
 } from "./award-service";
-import { db } from "./db";
+import { runSql, runSqlOne, runSqlExec } from "./db";
 import { periodBounds, questPeriodLabel, startOfDay, toDateKey, toDateTime } from "./quests";
 import type { QuestDifficulty } from "./types";
 
@@ -117,77 +117,41 @@ function metricFor(questKeyValue: string): QuestMetric | null {
   return METRICS.includes(metric as QuestMetric) ? (metric as QuestMetric) : null;
 }
 
-function metricValue(
+async function metricValue(
   studentId: string,
   metric: QuestMetric,
   start: string,
   end: string,
-): number {
+): Promise<number> {
   switch (metric) {
     case "sessions": {
-      const row = db
-        .prepare(
-          "SELECT COUNT(*) AS total FROM focus_sessions WHERE student_id = ? AND started_at >= ? AND started_at < ?",
-        )
-        .get(studentId, start, end) as { total: number };
+      const row = (await runSqlOne<{ total: number }>("SELECT COUNT(*) AS total FROM focus_sessions WHERE student_id = ? AND started_at >= ? AND started_at < ?", [studentId, start, end])) as { total: number };
       return row.total;
     }
     case "minutes": {
-      const row = db
-        .prepare(
-          "SELECT COALESCE(SUM(minutes), 0) AS total FROM focus_sessions WHERE student_id = ? AND started_at >= ? AND started_at < ?",
-        )
-        .get(studentId, start, end) as { total: number };
+      const row = (await runSqlOne<{ total: number }>("SELECT COALESCE(SUM(minutes), 0) AS total FROM focus_sessions WHERE student_id = ? AND started_at >= ? AND started_at < ?", [studentId, start, end])) as { total: number };
       return row.total;
     }
     case "focusDays": {
-      const row = db
-        .prepare(
-          "SELECT COUNT(DISTINCT substr(started_at, 1, 10)) AS total FROM focus_sessions WHERE student_id = ? AND started_at >= ? AND started_at < ?",
-        )
-        .get(studentId, start, end) as { total: number };
+      const row = (await runSqlOne<{ total: number }>("SELECT COUNT(DISTINCT substr(started_at, 1, 10)) AS total FROM focus_sessions WHERE student_id = ? AND started_at >= ? AND started_at < ?", [studentId, start, end])) as { total: number };
       return row.total;
     }
     case "topicsDone":
     case "topicsStarted": {
       const condition = metric === "topicsDone" ? "t.status = 'done'" : "t.status <> 'not_started'";
-      const row = db
-        .prepare(
-          `SELECT COUNT(*) AS total
-             FROM topics t
-             JOIN sheets s ON s.id = t.sheet_id
-            WHERE s.student_id = ? AND ${condition}
-              AND t.updated_at >= ? AND t.updated_at < ?`,
-        )
-        .get(studentId, start, end) as { total: number };
+      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(*) AS total FROM topics t JOIN sheets s ON s.id = t.sheet_id WHERE s.student_id = ? AND ${condition} AND t.updated_at >= ? AND t.updated_at < ?`, [studentId, start, end])) as { total: number };
       return row.total;
     }
     case "sheetsTouched": {
-      const row = db
-        .prepare(
-          `SELECT COUNT(DISTINCT t.sheet_id) AS total
-             FROM topics t
-             JOIN sheets s ON s.id = t.sheet_id
-            WHERE s.student_id = ? AND t.updated_at >= ? AND t.updated_at < ?`,
-        )
-        .get(studentId, start, end) as { total: number };
+      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(DISTINCT t.sheet_id) AS total FROM topics t JOIN sheets s ON s.id = t.sheet_id WHERE s.student_id = ? AND t.updated_at >= ? AND t.updated_at < ?`, [studentId, start, end])) as { total: number };
       return row.total;
     }
     case "sheetsCompleted": {
-      const row = db
-        .prepare(
-          `SELECT COUNT(*) AS total
-             FROM sheets s
-            WHERE s.student_id = ?
-              AND EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id)
-              AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id AND t.status <> 'done')
-              AND (SELECT MAX(t.updated_at) FROM topics t WHERE t.sheet_id = s.id) >= ?
-              AND (SELECT MAX(t.updated_at) FROM topics t WHERE t.sheet_id = s.id) < ?`,
-        )
-        .get(studentId, start, end) as { total: number };
+      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(*) AS total FROM sheets s WHERE s.student_id = ? AND EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id) AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id AND t.status <> 'done') AND (SELECT MAX(t.updated_at) FROM topics t WHERE t.sheet_id = s.id) >= ? AND (SELECT MAX(t.updated_at) FROM topics t WHERE t.sheet_id = s.id) < ?`, [studentId, start, end])) as { total: number };
       return row.total;
     }
   }
+  return 0;
 }
 
 interface QuestRow {
@@ -224,32 +188,28 @@ const KIND_REWARDS: Record<ArenaQuestKind, { xp: number; stars: number }> = {
  * they are never counted as this period's board, and the schema cleanup drops
  * them once a current quest occupies the same slot.
  */
-export function ensureArenaQuests(studentId: string, now: Date = new Date()): void {
-  const run = db.transaction(() => {
-    for (const kind of QUEST_KINDS) {
-      const bounds = periodBounds(kind, now);
-      const table = QUEST_TABLES[kind];
+export async function ensureArenaQuests(studentId: string, now: Date = new Date()): Promise<void> {
+  for (const kind of QUEST_KINDS) {
+    const bounds = periodBounds(kind, now);
+    const table = QUEST_TABLES[kind];
 
-      const existing = db
-        .prepare(
-          `SELECT COUNT(*) AS total FROM ${table}
-            WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL`,
-        )
-        .get(studentId, bounds.start) as { total: number };
+    const existing = (await runSqlOne<{ total: number }>(
+      `SELECT COUNT(*) AS total FROM ${table} WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL`,
+      [studentId, bounds.start],
+    )) as { total: number };
 
-      if (existing.total > 0) continue;
+    if (existing.total > 0) continue;
 
-      const insert = db.prepare(
-        `INSERT OR IGNORE INTO ${table}
+    const rewards = KIND_REWARDS[kind];
+
+    for (const quest of poolFor(kind, now)) {
+      await runSqlExec(
+        `INSERT INTO ${table}
            (id, student_id, difficulty, description, target, reward_xp, reward_stars,
             completed, completed_at, period_start, period_end, quest_key)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`,
-      );
-
-      const rewards = KIND_REWARDS[kind];
-
-      for (const quest of poolFor(kind, now)) {
-        insert.run(
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)
+         ON CONFLICT (id) DO NOTHING`,
+        [
           `${studentId}:${kind}:${bounds.startDate}:${quest.metric}:${quest.target}`,
           studentId,
           quest.difficulty,
@@ -260,12 +220,10 @@ export function ensureArenaQuests(studentId: string, now: Date = new Date()): vo
           bounds.start,
           bounds.end,
           questKey(quest),
-        );
-      }
+        ],
+      );
     }
-  });
-
-  run();
+  }
 }
 
 export interface ArenaQuest {
@@ -294,43 +252,48 @@ export interface ArenaQuestBoard {
   multiplier: number;
 }
 
-function readQuests(
+async function readQuests(
   studentId: string,
   kind: ArenaQuestKind,
   now: Date,
-): ArenaQuest[] {
+): Promise<ArenaQuest[]> {
   const bounds = periodBounds(kind, now);
   const table = QUEST_TABLES[kind];
 
-  const rows = db
-    .prepare(
-      `SELECT id, difficulty, description, target, reward_xp, reward_stars, completed,
-              completed_at, period_start, period_end, quest_key
-         FROM ${table}
-        WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL
-        ORDER BY CASE difficulty WHEN 'easy' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END`,
-    )
-    .all(studentId, bounds.start) as QuestRow[];
+  const rows = (await runSql<QuestRow>(
+    `SELECT id, difficulty, description, target, reward_xp, reward_stars, completed,
+            completed_at, period_start, period_end, quest_key
+       FROM ${table}
+      WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL
+      ORDER BY CASE difficulty WHEN 'easy' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END`,
+    [studentId, bounds.start],
+  )) as QuestRow[];
 
   const cache = new Map<QuestMetric, number>();
+  const uniqueMetrics = [
+    ...new Set(
+      rows
+        .map((row) => metricFor(row.quest_key))
+        .filter((m): m is QuestMetric => m !== null),
+    ),
+  ];
+  await Promise.all(
+    uniqueMetrics.map(async (metric) => {
+      const value = await metricValue(studentId, metric, bounds.start, bounds.end);
+      cache.set(metric, value);
+    }),
+  );
 
-  return rows.map((row) => {
+  const result: ArenaQuest[] = [];
+
+  for (const row of rows) {
     const metric = metricFor(row.quest_key);
-    let progress = 0;
-    if (metric) {
-      const cached = cache.get(metric);
-      if (cached !== undefined) {
-        progress = cached;
-      } else {
-        progress = metricValue(studentId, metric, row.period_start, row.period_end);
-        cache.set(metric, progress);
-      }
-    }
+    const progress = metric ? (cache.get(metric) ?? 0) : 0;
 
     const clamped = Math.min(progress, row.target);
     const completed = row.completed === 1;
 
-    return {
+    result.push({
       id: row.id,
       kind,
       difficulty: row.difficulty,
@@ -341,51 +304,58 @@ function readQuests(
       rewardStars: row.reward_stars,
       completed,
       claimable: !completed && progress >= row.target,
-    };
-  });
+    });
+  }
+
+  return result;
 }
 
 /** This period's board: three pooled dailies, three fixed weeklies, three monthlies. */
-export function getArenaQuestBoard(
+export async function getArenaQuestBoard(
   studentId: string,
   now: Date = new Date(),
   options: { release?: boolean } = {},
-): ArenaQuestBoard {
-  ensureArenaQuests(studentId, now);
+): Promise<ArenaQuestBoard> {
+  await ensureArenaQuests(studentId, now);
 
-  // Pay yesterday's overflow first so the counts below describe today honestly.
-  // Read-only callers (the nav dot) skip this so a page view cannot write.
-  if (options.release !== false) releaseBankedXp(studentId, now);
+  const [released, student, daily, weekly, monthly, todayXp] = await Promise.all([
+    options.release !== false ? releaseBankedXp(studentId, now) : Promise.resolve(),
+    runSqlOne<{ streak: number; combo_days: number; combo_last_date: string | null }>(
+      "SELECT streak, combo_days, combo_last_date FROM students WHERE id = ?",
+      [studentId],
+    ),
+    readQuests(studentId, "daily", now),
+    readQuests(studentId, "weekly", now),
+    readQuests(studentId, "monthly", now),
+    xpEarnedToday(studentId, now),
+  ]);
 
-  const student = db
-    .prepare("SELECT streak, combo_days, combo_last_date FROM students WHERE id = ?")
-    .get(studentId) as
-    | { streak: number; combo_days: number; combo_last_date: string | null }
-    | undefined;
   const comboDays = effectiveComboDays(
-    student?.combo_days ?? 0,
-    student?.combo_last_date ?? null,
+    (student as any)?.combo_days ?? 0,
+    (student as any)?.combo_last_date ?? null,
     now,
   );
 
+  const remainingXp = Math.max(0, DAILY_XP_CAP - todayXp);
+
   return {
-    daily: readQuests(studentId, "daily", now),
-    weekly: readQuests(studentId, "weekly", now),
-    monthly: readQuests(studentId, "monthly", now),
+    daily,
+    weekly,
+    monthly,
     dailyLabel: questPeriodLabel("daily", now),
     weeklyLabel: questPeriodLabel("weekly", now),
     monthlyLabel: questPeriodLabel("monthly", now),
-    remainingXp: Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now)),
-    multiplier: xpMultiplier(student?.streak ?? 0, comboDays),
+    remainingXp,
+    multiplier: xpMultiplier((student as any)?.streak ?? 0, comboDays),
   };
 }
 
-export function countClaimableQuests(
+export async function countClaimableQuests(
   studentId: string,
   now: Date = new Date(),
   release = true,
-): number {
-  const board = getArenaQuestBoard(studentId, now, { release });
+): Promise<number> {
+  const board = await getArenaQuestBoard(studentId, now, { release });
   return [...board.daily, ...board.weekly, ...board.monthly].filter((quest) => quest.claimable)
     .length;
 }
@@ -413,23 +383,30 @@ export interface ClaimQuestState {
  * Pays a finished quest exactly once. The claim is guarded by `completed = 0`
  * and the row must carry a `quest_key`, so the old fixed quests are inert.
  */
-export function claimArenaQuest(
+export async function claimArenaQuest(
   studentId: string,
   kind: ArenaQuestKind,
   questId: string,
   now: Date = new Date(),
-): ClaimQuestResult {
+): Promise<ClaimQuestResult> {
   const table = QUEST_TABLES[kind];
   if (!table) return { ok: false, reason: "Unknown quest type.", xp: 0, stars: 0, banked: 0 };
 
-  const run = db.transaction((): ClaimQuestResult => {
-    const row = db
-      .prepare(
-        `SELECT id, target, reward_xp, reward_stars, completed, period_start, period_end, quest_key
-           FROM ${table}
-          WHERE id = ? AND student_id = ? AND completed = 0 AND quest_key IS NOT NULL`,
-      )
-      .get(questId, studentId) as
+    const row = (await runSqlOne<{
+          id: string;
+          target: number;
+          reward_xp: number;
+          reward_stars: number;
+          completed: number;
+          period_start: string;
+          period_end: string;
+          quest_key: string;
+        }>(
+      `SELECT id, target, reward_xp, reward_stars, completed, period_start, period_end, quest_key
+         FROM ${table}
+        WHERE id = ? AND student_id = ? AND completed = 0 AND quest_key IS NOT NULL`,
+      [questId, studentId],
+    )) as
       | {
           id: string;
           target: number;
@@ -455,28 +432,28 @@ export function claimArenaQuest(
         banked: 0,
       };
 
-    const progress = metricValue(studentId, metric, row.period_start, row.period_end);
+    const progress = await metricValue(studentId, metric, row.period_start, row.period_end);
     if (progress < row.target) {
       return { ok: false, reason: "That quest is not finished yet.", xp: 0, stars: 0, banked: 0 };
     }
 
-    const claim = db
-      .prepare(`UPDATE ${table} SET completed = 1, completed_at = ? WHERE id = ? AND completed = 0`)
-      .run(toDateTime(now), row.id);
+    const updated = await runSql(
+      `UPDATE ${table} SET completed = 1, completed_at = ? WHERE id = ? AND completed = 0 RETURNING id`,
+      [toDateTime(now), row.id],
+    );
 
-    if (claim.changes === 0) {
+    if (updated.length === 0) {
       return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0, banked: 0 };
     }
 
-    // Only a completed daily quest keeps the combo alive.
-    if (kind === "daily") advanceCombo(studentId, now);
+    if (kind === "daily") await advanceCombo(studentId, now);
 
-    const grant = grantXP(studentId, row.reward_xp, `quest:${kind}`, now, {
+    const grant = await grantXP(studentId, row.reward_xp, `quest:${kind}`, now, {
       refType: kind,
       refId: row.id,
       combo: true,
     });
-    grantStarsEntry(studentId, row.reward_stars, `quest:${kind}`, kind, row.id, now);
+    await grantStarsEntry(studentId, row.reward_stars, `quest:${kind}`, kind, row.id, now);
 
     return {
       ok: true,
@@ -485,7 +462,4 @@ export function claimArenaQuest(
       stars: row.reward_stars,
       banked: Math.max(0, grant.scaled - grant.granted),
     };
-  });
-
-  return run();
 }

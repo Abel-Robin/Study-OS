@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { sendGroupMessageAction } from "@/app/actions/groups";
+import { leaveGroupAction, sendGroupMessageAction } from "@/app/actions/groups";
 import { claimRaidAction } from "@/app/actions/raids";
 import { levelProgress } from "@/lib/award-service";
-import { db } from "@/lib/db";
+import { runSql, runSqlOne } from "@/lib/db";
 import { RAID } from "@/lib/gamification";
 import { getGroupRaid } from "@/lib/raids";
 import { getStudent, readSessionCookie } from "@/lib/session";
@@ -13,6 +13,7 @@ interface GroupRow {
   id: string;
   name: string;
   invite_code: string;
+  owner_id: string;
 }
 
 interface MemberRow {
@@ -43,46 +44,48 @@ export default async function GroupPage({
     redirect("/");
   }
 
-  const membership = db
-    .prepare("SELECT 1 AS ok FROM group_members WHERE group_id = ? AND student_id = ?")
-    .get(id, student.id) as { ok: number } | undefined;
+  const [membership, group] = await Promise.all([
+    runSqlOne<{ ok: number }>(
+      "SELECT 1 AS ok FROM group_members WHERE group_id = ? AND student_id = ?",
+      [id, student.id],
+    ),
+    runSqlOne<GroupRow>(
+      "SELECT id, name, invite_code FROM groups WHERE id = ?",
+      [id],
+    ),
+  ]);
 
   if (!membership) {
     notFound();
   }
 
-  const group = db
-    .prepare("SELECT id, name, invite_code FROM groups WHERE id = ?")
-    .get(id) as GroupRow | undefined;
-
   if (!group) {
     notFound();
   }
 
-  const members = db
-    .prepare(
+  const [members, raid, messagesRaw] = await Promise.all([
+    runSql<MemberRow>(
       `SELECT s.id, s.display_name, s.xp, s.streak
          FROM group_members gm
          JOIN students s ON s.id = gm.student_id
         WHERE gm.group_id = ?
         ORDER BY gm.joined_at`,
-    )
-    .all(id) as MemberRow[];
+      [id],
+    ),
+    student.hide_game === 1 ? Promise.resolve(null) : getGroupRaid(id, student.id),
+    runSql<MessageRow>(
+      `SELECT m.id, m.body, m.created_at, m.student_id, s.display_name
+         FROM group_messages m
+         JOIN students s ON s.id = m.student_id
+        WHERE m.group_id = ?
+        ORDER BY m.created_at DESC
+        LIMIT 100`,
+      [id],
+    ),
+  ]);
+  const messages = (messagesRaw as MessageRow[]).reverse();
 
-  const raid = student.hide_game === 1 ? null : getGroupRaid(id, student.id);
-
-  const messages = (
-    db
-      .prepare(
-        `SELECT m.id, m.body, m.created_at, m.student_id, s.display_name
-           FROM group_messages m
-           JOIN students s ON s.id = m.student_id
-          WHERE m.group_id = ?
-          ORDER BY m.created_at DESC
-          LIMIT 100`,
-      )
-      .all(id) as MessageRow[]
-  ).reverse();
+  const isOwner = group.owner_id === student.id;
 
   return (
     <div className="space-y-6">
@@ -100,7 +103,9 @@ export default async function GroupPage({
           </p>
         </div>
         <div className="rounded-2xl border border-white/10 bg-white/[0.035] px-4 py-3">
-          <p className="text-[0.65rem] uppercase tracking-[0.22em] text-white/40">Invite code</p>
+          <p className="text-[0.65rem] uppercase tracking-[0.22em] text-white/40">
+            {isOwner ? "Owner invite code" : "Invite code"}
+          </p>
           <p className="mt-1 font-mono text-lg tracking-[0.2em] text-ember-200">
             {group.invite_code}
           </p>
@@ -227,30 +232,54 @@ export default async function GroupPage({
           </form>
         </section>
 
-        <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
+        <aside className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
           <h2 className="font-display text-xl text-white">Members</h2>
+
+          <div className="mt-3 flex items-center gap-2">
+            <p className="text-[0.65rem] uppercase tracking-[0.22em] text-white/40">
+              {isOwner ? "Owner invite code" : "Invite code"}
+            </p>
+            <code className="rounded-xl border border-white/10 bg-ink-900/80 px-3 py-1.5 text-sm font-mono tracking-[0.2em] text-ember-200">
+              {group.invite_code}
+            </code>
+          </div>
+
           <ul className="mt-3 space-y-2">
             {members.map((member) => {
               const progress = levelProgress(member.xp);
+              const isSelf = member.id === student.id;
               return (
                 <li
                   key={member.id}
-                  className="rounded-2xl border border-white/10 bg-ink-900/60 px-3 py-2"
+                  className="flex items-start justify-between gap-3 rounded-2xl border border-white/10 bg-ink-900/60 px-3 py-2"
                 >
-                  <p className="truncate text-sm text-white/85">
-                    {member.display_name}
-                    {member.id === student.id && (
-                      <span className="ml-1 text-xs text-white/35">(you)</span>
-                    )}
-                  </p>
-                  <p className="mt-0.5 text-[0.68rem] text-white/40">
-                    Level {progress.level} · {progress.rank}
-                  </p>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm text-white/85">
+                      {member.display_name}
+                      {isSelf && (
+                        <span className="ml-1 text-xs text-white/35">(you)</span>
+                      )}
+                    </p>
+                    <p className="mt-0.5 text-[0.68rem] text-white/40">
+                      Level {progress.level} · {progress.rank}
+                    </p>
+                  </div>
+                  {isSelf ? (
+                    <form action={leaveGroupAction} className="shrink-0">
+                      <input type="hidden" name="groupId" value={group.id} />
+                      <button
+                        type="submit"
+                        className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/60 transition hover:bg-white/10 hover:text-white"
+                      >
+                        Leave
+                      </button>
+                    </form>
+                  ) : null}
                 </li>
               );
             })}
           </ul>
-        </section>
+        </aside>
       </div>
     </div>
   );

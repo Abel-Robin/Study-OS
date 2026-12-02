@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { levelProgress } from "./award-service";
-import { db } from "./db";
+import { runSql, runSqlOne, runSqlExec } from "./db";
 import { addDays, startOfDay, toDateKey, toDateTime } from "./quests";
 
 export const PRESTIGE_LEVEL = 50;
@@ -34,10 +34,11 @@ export interface PrestigeResult {
   reason: string | null;
 }
 
-function readStudent(studentId: string): StudentRow | undefined {
-  return db
-    .prepare("SELECT xp, stars_balance, prestige_count FROM students WHERE id = ?")
-    .get(studentId) as StudentRow | undefined;
+async function readStudent(studentId: string): Promise<StudentRow | undefined> {
+  return (await runSqlOne<StudentRow>(
+    "SELECT xp, stars_balance, prestige_count FROM students WHERE id = ?",
+    [studentId],
+  )) as StudentRow | undefined;
 }
 
 interface OpenPrestige {
@@ -47,24 +48,23 @@ interface OpenPrestige {
   xp_before: number;
 }
 
-function latestOpenEvent(studentId: string): OpenPrestige | undefined {
-  return db
-    .prepare(
-      `SELECT id, created_at, stars_spent, xp_before
-         FROM prestige_events
-        WHERE student_id = ? AND undone_at IS NULL
-        ORDER BY created_at DESC
-        LIMIT 1`,
-    )
-    .get(studentId) as OpenPrestige | undefined;
+async function latestOpenEvent(studentId: string): Promise<OpenPrestige | undefined> {
+  return (await runSqlOne<OpenPrestige>(
+    `SELECT id, created_at, stars_spent, xp_before
+       FROM prestige_events
+      WHERE student_id = ? AND undone_at IS NULL
+      ORDER BY created_at DESC
+      LIMIT 1`,
+    [studentId],
+  )) as OpenPrestige | undefined;
 }
 
-export function getPrestigeState(studentId: string, now: Date = new Date()): PrestigeState | null {
-  const student = readStudent(studentId);
+export async function getPrestigeState(studentId: string, now: Date = new Date()): Promise<PrestigeState | null> {
+  const student = await readStudent(studentId);
   if (!student) return null;
 
   const level = levelProgress(student.xp).level;
-  const open = latestOpenEvent(studentId);
+  const open = await latestOpenEvent(studentId);
   const undoCutoff = toDateTime(addDays(startOfDay(now), -PRESTIGE_UNDO_DAYS));
 
   return {
@@ -91,9 +91,8 @@ export function getPrestigeState(studentId: string, now: Date = new Date()): Pre
  * records the XP and stars that were given up, which is what makes the one-week
  * undo exact rather than approximate.
  */
-export function prestige(studentId: string, now: Date = new Date()): PrestigeResult {
-  const run = db.transaction((): PrestigeResult => {
-    const student = readStudent(studentId);
+export async function prestige(studentId: string, now: Date = new Date()): Promise<PrestigeResult> {
+    const student = await readStudent(studentId);
     if (!student) return { ok: false, reason: "No desk found." };
 
     const level = levelProgress(student.xp).level;
@@ -107,25 +106,23 @@ export function prestige(studentId: string, now: Date = new Date()): PrestigeRes
       return { ok: false, reason: `Prestige costs ${PRESTIGE_STARS} stars.` };
     }
 
-    db.prepare(
+    await runSqlExec(
       `INSERT INTO prestige_events (id, student_id, xp_before, stars_spent, created_at)
        VALUES (?, ?, ?, ?, ?)`,
-    ).run(randomUUID(), studentId, student.xp, PRESTIGE_STARS, toDateTime(now));
+      [randomUUID(), studentId, student.xp, PRESTIGE_STARS, toDateTime(now)],
+    );
 
-    db.prepare(
+    await runSqlExec(
       "UPDATE students SET xp = 0, stars_balance = stars_balance - ?, prestige_count = prestige_count + 1 WHERE id = ?",
-    ).run(PRESTIGE_STARS, studentId);
+      [PRESTIGE_STARS, studentId],
+    );
 
     return { ok: true, reason: null };
-  });
-
-  return run();
 }
 
 /** Restores the exact XP and stars for one week after a prestige. */
-export function undoPrestige(studentId: string, now: Date = new Date()): PrestigeResult {
-  const run = db.transaction((): PrestigeResult => {
-    const open = latestOpenEvent(studentId);
+export async function undoPrestige(studentId: string, now: Date = new Date()): Promise<PrestigeResult> {
+    const open = await latestOpenEvent(studentId);
     if (!open) return { ok: false, reason: "There is no recent prestige to undo." };
 
     const cutoff = toDateTime(addDays(startOfDay(now), -PRESTIGE_UNDO_DAYS));
@@ -133,24 +130,21 @@ export function undoPrestige(studentId: string, now: Date = new Date()): Prestig
       return { ok: false, reason: "The one week undo has passed." };
     }
 
-    const undo = db
-      .prepare("UPDATE prestige_events SET undone_at = ? WHERE id = ? AND undone_at IS NULL")
-      .run(toDateTime(now), open.id);
+    const updated = await runSql(
+      "UPDATE prestige_events SET undone_at = ? WHERE id = ? AND undone_at IS NULL RETURNING id",
+      [toDateTime(now), open.id],
+    );
 
-    if (undo.changes === 0) {
+    if (updated.length === 0) {
       return { ok: false, reason: "That prestige was already undone." };
     }
 
-    // Add back rather than overwrite: XP earned after the prestige happened is
-    // real and must survive the undo.
-    db.prepare(
+    await runSqlExec(
       `UPDATE students
           SET xp = xp + ?, stars_balance = stars_balance + ?, prestige_count = MAX(0, prestige_count - 1)
         WHERE id = ?`,
-    ).run(open.xp_before, open.stars_spent, studentId);
+      [open.xp_before, open.stars_spent, studentId],
+    );
 
     return { ok: true, reason: null };
-  });
-
-  return run();
 }

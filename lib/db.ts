@@ -1,27 +1,59 @@
 import "server-only";
 
-import Database from "better-sqlite3";
-import { mkdirSync } from "node:fs";
-import path from "node:path";
-import { applySchema } from "./schema";
+import postgres from "postgres";
 
-function createConnection() {
-  const databasePath =
-    process.env.STUDY_OS_DB ?? path.join(process.cwd(), "data", "study-os.db");
-  mkdirSync(path.dirname(databasePath), { recursive: true });
+const connectionString = process.env.STUDY_OS_DB;
 
-  const connection = new Database(databasePath);
-  connection.pragma("journal_mode = WAL");
-  connection.pragma("foreign_keys = ON");
-  applySchema(connection);
-  return connection;
+if (!connectionString) {
+  throw new Error("Missing STUDY_OS_DB environment variable");
 }
 
-type Connection = ReturnType<typeof createConnection>;
+// Persist the pool on globalThis so Next.js dev/server workers reuse warm
+// TCP/TLS connections instead of opening a new ~1.5s TLS handshake per query.
+const globalForPg = globalThis as unknown as {
+  __pgPool?: ReturnType<typeof postgres>;
+};
 
-const globalForDb = globalThis as unknown as { studyOsDb?: Connection };
+export const sql =
+  globalForPg.__pgPool ??
+  postgres(connectionString, {
+    ssl: "require",
+    max: 15,
+    prepare: false,
+    idle_timeout: 60,
+    connect_timeout: 10,
+    max_lifetime: 60 * 30,
+  });
 
-const db: Connection = globalForDb.studyOsDb ?? createConnection();
-globalForDb.studyOsDb = db;
+globalForPg.__pgPool = sql;
 
-export { db };
+export const db = sql;
+
+function toPositional(sqlText: string): string {
+  let i = 0;
+  return sqlText.replace(/\?/g, () => `$${++i}`);
+}
+
+export async function runSql<T = any>(
+  sqlText: string,
+  params: unknown[] = [],
+): Promise<T[]> {
+  const query = toPositional(sqlText);
+  const rows = await sql.unsafe(query, params as any);
+  return (rows ?? []) as unknown as T[];
+}
+
+export async function runSqlOne<T = any>(
+  sqlText: string,
+  params: unknown[] = [],
+): Promise<T | undefined> {
+  const rows = await runSql<T>(sqlText, params);
+  return rows[0];
+}
+
+export async function runSqlExec(
+  sqlText: string,
+  params: unknown[] = [],
+): Promise<void> {
+  await runSql(sqlText, params);
+}

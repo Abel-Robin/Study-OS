@@ -16,7 +16,7 @@ export default async function RootLayout({
   const cookieStore = await headers();
   const student = await getStudent(await readSessionCookie(cookieStore.get("cookie")));
   const hideGame = student?.hide_game === 1;
-  const hasNudge = student && !hideGame ? hasArenaNudge(student.id) : false;
+  const hasNudge = student && !hideGame ? await hasArenaNudge(student.id) : false;
 
   return (
     <html lang="en">

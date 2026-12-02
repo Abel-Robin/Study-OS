@@ -163,11 +163,13 @@ export default async function ArenaRanksPage() {
   }
 
   // Closes any duel whose week is over before the history is read.
-  settleDueDuels();
+  await settleDueDuels();
 
-  const boards = getGroupBoards(student.id);
-  const duels = getMyDuels(student.id);
-  const standings = getSeasonStandings(student.id);
+  const [boards, duels, standings] = await Promise.all([
+    getGroupBoards(student.id),
+    getMyDuels(student.id),
+    getSeasonStandings(student.id),
+  ]);
 
   const invites = duels.filter((duel) => duel.status === "pending" && !duel.isChallenger);
   const live = duels.filter((duel) => duel.status === "active");

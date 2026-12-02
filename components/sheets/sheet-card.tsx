@@ -6,6 +6,8 @@ import {
 } from "@/app/actions/sheets";
 import { formatDateLabel } from "@/lib/quests";
 import type { TopicStatus } from "@/lib/types";
+import { AttemptsSection } from "@/components/sheets/attempts-section";
+import { FlashcardsSection } from "@/components/sheets/flashcards-section";
 
 export interface SheetSummary {
   id: string;
@@ -46,9 +48,15 @@ const STATUS_OPTIONS: { value: TopicStatus; label: string; active: string }[] = 
 export function SheetCard({
   sheet,
   topics,
+  attempts = [],
+  flashcards = [],
+  hideGame = false,
 }: {
   sheet: SheetSummary;
   topics: TopicSummary[];
+  attempts?: { id: string; label: string; score: number; out_of: number; taken_at: string; note: string | null }[];
+  flashcards?: { id: string; front: string; back: string; box: number; due_at: string; topic_id: string | null }[];
+  hideGame?: boolean;
 }) {
   const doneCount = topics.filter((topic) => topic.status === "done").length;
   const percent =
@@ -124,6 +132,9 @@ export function SheetCard({
           </li>
         ))}
       </ul>
+
+      <AttemptsSection sheetId={sheet.id} attempts={attempts} />
+      <FlashcardsSection sheetId={sheet.id} cards={flashcards} topics={topics.map((t) => ({ id: t.id, title: t.title }))} hideGame={hideGame} />
 
       <form
         action={addTopicAction}

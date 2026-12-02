@@ -85,11 +85,12 @@ export default async function ArenaCollectionPage() {
     redirect("/");
   }
 
-  const collection = getBadgeCollection(student.id);
+  const [collection, shop] = await Promise.all([
+    getBadgeCollection(student.id),
+    getShopState(student.id),
+  ]);
   const tracks = collection.tracks.filter((track) => track.revealed);
   const hiddenLocked = collection.tracks.length - tracks.length;
-
-  const shop = getShopState(student.id);
   const look = shop ? equippedItems(shop) : null;
 
   return (

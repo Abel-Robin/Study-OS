@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { db } from "@/lib/db";
+import { runSql, runSqlOne, runSqlExec } from "@/lib/db";
 import { toDateTime } from "@/lib/quests";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
@@ -27,14 +27,14 @@ export async function createGroupAction(formData: FormData): Promise<void> {
   const id = randomUUID();
   const now = toDateTime(new Date());
 
-  db.transaction(() => {
-    db.prepare(
-      "INSERT INTO groups (id, name, invite_code, owner_id, created_at) VALUES (?, ?, ?, ?, ?)",
-    ).run(id, name, inviteCode(), student.id, now);
-    db.prepare(
-      "INSERT INTO group_members (group_id, student_id, joined_at) VALUES (?, ?, ?)",
-    ).run(id, student.id, now);
-  })();
+  await runSqlExec(
+    "INSERT INTO groups (id, name, invite_code, owner_id, created_at) VALUES (?, ?, ?, ?, ?)",
+    [id, name, inviteCode(), student.id, now],
+  );
+  await runSqlExec(
+    "INSERT INTO group_members (group_id, student_id, joined_at) VALUES (?, ?, ?)",
+    [id, student.id, now],
+  );
 
   revalidatePath("/groups");
   redirect(`/groups/${id}`);
@@ -47,21 +47,56 @@ export async function joinGroupAction(formData: FormData): Promise<void> {
   const code = String(formData.get("code") ?? "").trim().toUpperCase();
   if (!code) return;
 
-  const group = db
-    .prepare("SELECT id FROM groups WHERE invite_code = ?")
-    .get(code) as { id: string } | undefined;
+  const group = (await runSqlOne<{ id: string }>(
+    "SELECT id FROM groups WHERE invite_code = ?",
+    [code],
+  )) as { id: string } | undefined;
 
   if (!group) {
     revalidatePath("/groups");
     return;
   }
 
-  db.prepare(
-    "INSERT OR IGNORE INTO group_members (group_id, student_id, joined_at) VALUES (?, ?, ?)",
-  ).run(group.id, student.id, toDateTime(new Date()));
+  await runSqlExec(
+    "INSERT INTO group_members (group_id, student_id, joined_at) VALUES (?, ?, ?) ON CONFLICT (group_id, student_id) DO NOTHING",
+    [group.id, student.id, toDateTime(new Date())],
+  );
 
   revalidatePath("/groups");
   redirect(`/groups/${group.id}`);
+}
+
+export async function leaveGroupAction(formData: FormData): Promise<void> {
+  const student = await currentStudent();
+  if (!student) return;
+
+  const groupId = String(formData.get("groupId") ?? "");
+  if (!groupId) return;
+
+  const removed = await runSql(
+    "DELETE FROM group_members WHERE group_id = ? AND student_id = ? RETURNING group_id",
+    [groupId, student.id],
+  );
+
+  if (removed.length === 0) {
+    revalidatePath("/groups");
+    return;
+  }
+
+  const memberCountRows = (await runSql<{ c: number }>(
+    "SELECT COUNT(*) AS c FROM group_members WHERE group_id = ?",
+    [groupId],
+  )) as { c: number }[];
+  const memberCount = memberCountRows[0]?.c ?? 0;
+  if (memberCount === 0) {
+    await runSqlExec("DELETE FROM groups WHERE id = ?", [groupId]);
+    await runSqlExec("DELETE FROM group_messages WHERE group_id = ?", [groupId]);
+    await runSqlExec("DELETE FROM group_raids WHERE group_id = ?", [groupId]);
+  }
+
+  revalidatePath("/groups");
+  revalidatePath("/groups/[id]");
+  redirect("/groups");
 }
 
 export async function sendGroupMessageAction(formData: FormData): Promise<void> {
@@ -72,14 +107,16 @@ export async function sendGroupMessageAction(formData: FormData): Promise<void> 
   const body = String(formData.get("body") ?? "").trim().slice(0, 500);
   if (!groupId || !body) return;
 
-  const member = db
-    .prepare("SELECT 1 AS ok FROM group_members WHERE group_id = ? AND student_id = ?")
-    .get(groupId, student.id) as { ok: number } | undefined;
+  const member = await runSqlOne<{ ok: number }>(
+    "SELECT 1 AS ok FROM group_members WHERE group_id = ? AND student_id = ?",
+    [groupId, student.id],
+  );
   if (!member) return;
 
-  db.prepare(
+  await runSqlExec(
     "INSERT INTO group_messages (id, group_id, student_id, body, created_at) VALUES (?, ?, ?, ?, ?)",
-  ).run(randomUUID(), groupId, student.id, body, toDateTime(new Date()));
+    [randomUUID(), groupId, student.id, body, toDateTime(new Date())],
+  );
 
   revalidatePath(`/groups/${groupId}`);
   revalidatePath("/chat");

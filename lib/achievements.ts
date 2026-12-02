@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { db } from "./db";
+import { runSql, runSqlOne, runSqlExec } from "./db";
 import { toDateTime } from "./quests";
 import type { AchievementSummary } from "./types";
 
@@ -68,40 +68,38 @@ export interface AchievementUnlock extends AchievementSummary {
  * XP and stars land straight on the students row so the session grant path
  * (which bumps the streak) never runs twice.
  */
-export function checkStreakAchievements(
+export async function checkStreakAchievements(
   studentId: string,
   now: Date = new Date(),
-): AchievementUnlock[] {
-  const run = db.transaction((): AchievementUnlock[] => {
-    const student = db
-      .prepare("SELECT streak FROM students WHERE id = ?")
-      .get(studentId) as { streak: number } | undefined;
-    if (!student) return [];
+): Promise<AchievementUnlock[]> {
+  const student = (await runSqlOne<{ streak: number }>(
+    "SELECT streak FROM students WHERE id = ?",
+    [studentId],
+  )) as { streak: number } | undefined;
+  if (!student) return [];
 
-    const owned = new Set(
-      (
-        db
-          .prepare("SELECT badge_key FROM achievements WHERE student_id = ?")
-          .all(studentId) as { badge_key: string }[]
-      ).map((row) => row.badge_key),
-    );
+  const ownedRows = (await runSql<{ badge_key: string }>(
+    "SELECT badge_key FROM achievements WHERE student_id = ?",
+    [studentId],
+  )) as { badge_key: string }[];
+  const owned = new Set(ownedRows.map((row) => row.badge_key));
 
     const unlocked: AchievementUnlock[] = [];
     let xpTotal = 0;
     let starsTotal = 0;
     const unlockedAt = toDateTime(now);
 
-    const insert = db.prepare(
-      `INSERT OR IGNORE INTO achievements
+    const insertSql = `INSERT INTO achievements
          (id, student_id, badge_key, tier, title, description, xp_awarded, stars_awarded, unlocked_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (student_id, badge_key) DO NOTHING
+       RETURNING id`;
 
     for (const milestone of STREAK_MILESTONES) {
       const badgeKey = badgeKeyForDays(milestone.days);
       if (student.streak < milestone.days || owned.has(badgeKey)) continue;
 
-      const result = insert.run(
+      const result = await runSql(insertSql, [
         randomUUID(),
         studentId,
         badgeKey,
@@ -111,10 +109,10 @@ export function checkStreakAchievements(
         milestone.xp,
         milestone.stars,
         unlockedAt,
-      );
+      ]);
 
       // Another request already claimed this milestone; it gets no payout.
-      if (result.changes === 0) continue;
+      if (result.length === 0) continue;
 
       owned.add(badgeKey);
       xpTotal += milestone.xp;
@@ -130,23 +128,20 @@ export function checkStreakAchievements(
     }
 
     if (xpTotal > 0 || starsTotal > 0) {
-      db.prepare(
+      await runSqlExec(
         "UPDATE students SET xp = xp + ?, stars_balance = stars_balance + ? WHERE id = ?",
-      ).run(xpTotal, starsTotal, studentId);
+        [xpTotal, starsTotal, studentId],
+      );
     }
 
     return unlocked;
-  });
-
-  return run();
 }
 
-export function getAchievementOverview(studentId: string) {
-  const rows = db
-    .prepare(
-      "SELECT badge_key, tier, title, description, xp_awarded, stars_awarded, unlocked_at FROM achievements WHERE student_id = ?",
-    )
-    .all(studentId) as {
+export async function getAchievementOverview(studentId: string) {
+  const rows = (await runSql(
+    "SELECT badge_key, tier, title, description, xp_awarded, stars_awarded, unlocked_at FROM achievements WHERE student_id = ?",
+    [studentId],
+  )) as {
     badge_key: string;
     tier: string;
     title: string;

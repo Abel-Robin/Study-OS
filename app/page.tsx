@@ -2,9 +2,10 @@ import Link from "next/link";
 import { headers } from "next/headers";
 import { createSheetAction } from "@/app/actions/sheets";
 import { signInAction, signOutAction } from "@/app/actions/session";
+import { LandingRestore } from "@/components/landing/restore";
 import { SheetCard, type TopicSummary } from "@/components/sheets/sheet-card";
 import { DAILY_XP_CAP, levelProgress, streakMultiplier, xpEarnedToday } from "@/lib/award-service";
-import { db } from "@/lib/db";
+import { runSql, runSqlOne } from "@/lib/db";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 interface SheetRow {
@@ -100,6 +101,7 @@ function Welcome() {
           No password, no email. Your desk is linked to a signed cookie on this browser.
         </p>
       </form>
+      <LandingRestore />
     </div>
   );
 }
@@ -114,24 +116,36 @@ export default async function DashboardPage() {
 
   const hideGame = student.hide_game === 1;
   const progress = levelProgress(student.xp);
-  const todayXp = xpEarnedToday(student.id);
   const multiplier = streakMultiplier(student.streak);
 
-  const sheets = db
-    .prepare(
+  const [sheets, topics, recentAttempts, dueFlashcards, todayXp] = await Promise.all([
+    runSql<SheetRow>(
       "SELECT id, subject, title, exam_date, created_at FROM sheets WHERE student_id = ? ORDER BY created_at DESC",
-    )
-    .all(student.id) as SheetRow[];
-
-  const topics = db
-    .prepare(
+      [student.id],
+    ),
+    runSql<TopicRow & { updated_at: string }>(
       `SELECT t.id, t.sheet_id, t.title, t.status, t.updated_at
          FROM topics t
          JOIN sheets s ON s.id = t.sheet_id
         WHERE s.student_id = ?
         ORDER BY t.updated_at DESC`,
-    )
-    .all(student.id) as (TopicRow & { updated_at: string })[];
+      [student.id],
+    ),
+    runSql<{ label: string; score: number; out_of: number; taken_at: string; sheet_title: string; subject: string }>(
+      `SELECT a.label, a.score, a.out_of, a.taken_at, s.title AS sheet_title, s.subject
+         FROM attempts a
+         JOIN sheets s ON s.id = a.sheet_id
+        WHERE s.student_id = ?
+        ORDER BY a.created_at DESC
+        LIMIT 3`,
+      [student.id],
+    ),
+    runSqlOne<{ total: number }>(
+      "SELECT COUNT(*) AS total FROM flashcards WHERE student_id = ? AND due_at <= ?",
+      [student.id, new Date().toISOString()],
+    ),
+    xpEarnedToday(student.id),
+  ]);
 
   const topicsBySheet = new Map<string, TopicRow[]>();
   for (const topic of topics) {
@@ -286,6 +300,30 @@ export default async function DashboardPage() {
           </div>
         )}
       </section>
+
+      {recentAttempts.length > 0 && (
+        <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
+          <h2 className="font-display text-xl text-white">Recent attempts</h2>
+          <ul className="mt-3 space-y-2">
+            {recentAttempts.map((a, i) => (
+              <li key={i} className="text-sm text-white/70">
+                <Link href="/sheets" className="hover:text-white">
+                  {a.sheet_title} · {a.label} · {Math.round((a.score / a.out_of) * 100)}% ·{" "}
+                  {new Date(`${a.taken_at}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {(dueFlashcards?.total ?? 0) > 0 && (
+        <p className="text-sm text-white/60">
+          <Link href="/sheets" className="text-ember-300 hover:text-ember-200">
+            {dueFlashcards?.total ?? 0} flashcards due today
+          </Link>
+        </p>
+      )}
     </div>
   );
 }

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { claimArenaQuest, type ClaimQuestState } from "@/lib/arena-quests";
+import { ensureBadges } from "@/lib/badges";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 async function currentStudent() {
@@ -36,7 +37,8 @@ export async function claimArenaQuestAction(
     return refused("That quest could not be claimed.");
   }
 
-  const result = claimArenaQuest(student.id, kind, questId);
+  const result = await claimArenaQuest(student.id, kind, questId);
+  await ensureBadges(student.id);
   revalidatePath("/", "layout");
 
   return {

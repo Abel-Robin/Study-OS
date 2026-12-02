@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { grantStarsEntry, grantXP } from "./award-service";
-import { db } from "./db";
+import { runSql, runSqlOne, runSqlExec } from "./db";
 import { addDays, startOfDay, startOfIsoWeek, toDateKey, toDateTime } from "./quests";
 import {
   getCurrentSeason,
@@ -43,14 +43,13 @@ function parseDateKey(value: string): Date {
   return new Date(year, month - 1, day);
 }
 
-function sumXp(studentId: string, from: string, to: string): number {
-  const row = db
-    .prepare(
-      `SELECT COALESCE(SUM(amount), 0) AS total
-         FROM xp_events
-        WHERE student_id = ? AND created_at >= ? AND created_at < ?`,
-    )
-    .get(studentId, from, to) as { total: number };
+async function sumXp(studentId: string, from: string, to: string): Promise<number> {
+  const row = (await runSqlOne<{ total: number }>(
+    `SELECT COALESCE(SUM(amount), 0) AS total
+       FROM xp_events
+      WHERE student_id = ? AND created_at >= ? AND created_at < ?`,
+    [studentId, from, to],
+  )) as { total: number };
 
   return Math.max(0, row.total);
 }
@@ -98,23 +97,22 @@ const MEMBER_XP_QUERY = `
    ORDER BY xp DESC, s.display_name COLLATE NOCASE`;
 
 /** This week's XP inside each of the student's groups. */
-export function getGroupBoards(studentId: string, now: Date = new Date()): GroupBoard[] {
+export async function getGroupBoards(studentId: string, now: Date = new Date()): Promise<GroupBoard[]> {
   const weekStart = startOfIsoWeek(now);
   const from = `${toDateKey(weekStart)} 00:00:00`;
   const to = `${toDateKey(addDays(weekStart, 7))} 00:00:00`;
 
-  const groups = db
-    .prepare(
-      `SELECT g.id, g.name,
-              (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id) AS member_count
-         FROM groups g
-         JOIN group_members me ON me.group_id = g.id AND me.student_id = ?
-        ORDER BY g.created_at`,
-    )
-    .all(studentId) as { id: string; name: string; member_count: number }[];
+  const groups = (await runSql<{ id: string; name: string; member_count: number }>(
+    `SELECT g.id, g.name,
+            (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id) AS member_count
+       FROM groups g
+       JOIN group_members me ON me.group_id = g.id AND me.student_id = ?
+      ORDER BY g.created_at`,
+    [studentId],
+  )) as { id: string; name: string; member_count: number }[];
 
-  return groups.map((group) => {
-    const rows = db.prepare(MEMBER_XP_QUERY).all(from, to, group.id) as MemberXpRow[];
+  return await Promise.all(groups.map(async (group) => {
+    const rows = (await runSql<MemberXpRow>(MEMBER_XP_QUERY, [from, to, group.id])) as MemberXpRow[];
     const { top, pinned } = toBoard(rows, studentId);
 
     return {
@@ -125,7 +123,7 @@ export function getGroupBoards(studentId: string, now: Date = new Date()): Group
       top,
       pinned,
     };
-  });
+  }));
 }
 
 export interface SeasonStandings {
@@ -137,36 +135,36 @@ export interface SeasonStandings {
 }
 
 /** Season XP across everyone in the student's groups, with the same privacy rule. */
-export function getSeasonStandings(
+export async function getSeasonStandings(
   studentId: string,
   now: Date = new Date(),
-): SeasonStandings {
-  const season = getCurrentSeason(now);
-  const selfXp = seasonXpFor(studentId, season);
+): Promise<SeasonStandings> {
+  const season = await getCurrentSeason(now);
+  const selfXp = await seasonXpFor(studentId, season);
 
-  const members = db
-    .prepare(
-      `SELECT DISTINCT s.id, s.display_name, s.show_on_leaderboard
-         FROM students s
-        WHERE s.id IN (
-          SELECT gm.student_id FROM group_members gm
-           WHERE gm.group_id IN (
-             SELECT group_id FROM group_members WHERE student_id = ?
-           )
-        )`,
-    )
-    .all(studentId) as { id: string; display_name: string; show_on_leaderboard: number }[];
+  const members = (await runSql<{ id: string; display_name: string; show_on_leaderboard: number }>(
+    `SELECT DISTINCT s.id, s.display_name, s.show_on_leaderboard
+       FROM students s
+      WHERE s.id IN (
+        SELECT gm.student_id FROM group_members gm
+         WHERE gm.group_id IN (
+           SELECT group_id FROM group_members WHERE student_id = ?
+         )
+      )`,
+    [studentId],
+  )) as { id: string; display_name: string; show_on_leaderboard: number }[];
 
-  const rows: MemberXpRow[] = members
-    .map((member) => ({
+  const rows: MemberXpRow[] = await Promise.all(
+    members.map(async (member) => ({
       id: member.id,
       display_name: member.display_name,
       show_on_leaderboard: member.show_on_leaderboard,
-      xp: seasonXpFor(member.id, season),
-    }))
-    .sort(
-      (a, b) => b.xp - a.xp || a.display_name.localeCompare(b.display_name, "en", { sensitivity: "base" }),
-    );
+      xp: await seasonXpFor(member.id, season),
+    })),
+  );
+  rows.sort(
+    (a, b) => b.xp - a.xp || a.display_name.localeCompare(b.display_name, "en", { sensitivity: "base" }),
+  );
 
   const { top, pinned } = toBoard(rows, studentId);
 
@@ -238,11 +236,11 @@ const DUEL_QUERY = `
    LIMIT 20`;
 
 /** The student's duels, newest first, with each side's XP in the duel window. */
-export function getMyDuels(studentId: string, now: Date = new Date()): DuelView[] {
+export async function getMyDuels(studentId: string, now: Date = new Date()): Promise<DuelView[]> {
   void now;
-  const rows = db.prepare(DUEL_QUERY).all(studentId, studentId) as DuelRow[];
+  const rows = (await runSql<DuelRow>(DUEL_QUERY, [studentId, studentId])) as DuelRow[];
 
-  return rows.map((row) => {
+  return await Promise.all(rows.map(async (row) => {
     const isChallenger = row.challenger_id === studentId;
     const mine = isChallenger ? row.challenger_id : row.opponent_id;
     const theirs = isChallenger ? row.opponent_id : row.challenger_id;
@@ -252,8 +250,8 @@ export function getMyDuels(studentId: string, now: Date = new Date()): DuelView[
 
     if (row.start_date && row.end_date) {
       const window = duelWindow(row.start_date, row.end_date);
-      myXp = sumXp(mine, window.from, window.to);
-      theirXp = sumXp(theirs, window.from, window.to);
+      myXp = await sumXp(mine, window.from, window.to);
+      theirXp = await sumXp(theirs, window.from, window.to);
     }
 
     let outcome: DuelOutcome = row.status;
@@ -278,12 +276,12 @@ export function getMyDuels(studentId: string, now: Date = new Date()): DuelView[
       outcome,
       createdAt: row.created_at,
     };
-  });
+  }));
 }
 
-function payDuelWinner(duelId: string, winnerId: string, now: Date): void {
-  grantXP(winnerId, DUEL_REWARD_XP, "duel_win", now);
-  grantStarsEntry(winnerId, DUEL_REWARD_STARS, "duel_win", "duel", duelId, now);
+async function payDuelWinner(duelId: string, winnerId: string, now: Date): Promise<void> {
+  await grantXP(winnerId, DUEL_REWARD_XP, "duel_win", now);
+  await grantStarsEntry(winnerId, DUEL_REWARD_STARS, "duel_win", "duel", duelId, now);
 }
 
 /**
@@ -291,17 +289,22 @@ function payDuelWinner(duelId: string, winnerId: string, now: Date): void {
  * only the caller that flips the row pays the winner, so a page that is loaded
  * twice can never pay twice. A level duel pays nobody.
  */
-export function settleDueDuels(now: Date = new Date()): number {
+export async function settleDueDuels(now: Date = new Date()): Promise<number> {
   const today = toDateKey(startOfDay(now));
 
-  const due = db
-    .prepare(
-      `SELECT id, challenger_id, opponent_id, start_date, end_date
-         FROM duels
-        WHERE status = 'active' AND settled_at IS NULL
-          AND end_date IS NOT NULL AND end_date < ?`,
-    )
-    .all(today) as {
+  const due = (await runSql<{
+    id: string;
+    challenger_id: string;
+    opponent_id: string;
+    start_date: string;
+    end_date: string;
+  }>(
+    `SELECT id, challenger_id, opponent_id, start_date, end_date
+       FROM duels
+      WHERE status = 'active' AND settled_at IS NULL
+        AND end_date IS NOT NULL AND end_date < ?`,
+    [today],
+  )) as {
     id: string;
     challenger_id: string;
     opponent_id: string;
@@ -313,31 +316,27 @@ export function settleDueDuels(now: Date = new Date()): number {
 
   for (const duel of due) {
     const window = duelWindow(duel.start_date, duel.end_date);
-    const challengerXp = sumXp(duel.challenger_id, window.from, window.to);
-    const opponentXp = sumXp(duel.opponent_id, window.from, window.to);
+    const challengerXp = await sumXp(duel.challenger_id, window.from, window.to);
+    const opponentXp = await sumXp(duel.opponent_id, window.from, window.to);
 
-    const run = db.transaction(() => {
-      const update = db
-        .prepare(
-          `UPDATE duels SET status = 'completed', settled_at = ?
-            WHERE id = ? AND status = 'active' AND settled_at IS NULL`,
-        )
-        .run(toDateTime(now), duel.id);
+    const updated = await runSql(
+      `UPDATE duels SET status = 'completed', settled_at = ?
+        WHERE id = ? AND status = 'active' AND settled_at IS NULL
+        RETURNING id`,
+      [toDateTime(now), duel.id],
+    );
 
-      if (update.changes === 0) return false;
+    if (updated.length === 0) continue;
 
-      if (challengerXp !== opponentXp) {
-        payDuelWinner(
-          duel.id,
-          challengerXp > opponentXp ? duel.challenger_id : duel.opponent_id,
-          now,
-        );
-      }
+    if (challengerXp !== opponentXp) {
+      await payDuelWinner(
+        duel.id,
+        challengerXp > opponentXp ? duel.challenger_id : duel.opponent_id,
+        now,
+      );
+    }
 
-      return true;
-    });
-
-    if (run()) settled += 1;
+    settled += 1;
   }
 
   return settled;
@@ -349,57 +348,60 @@ export interface DuelResult {
 }
 
 /** Opens a seven day XP duel between two members of the same group. */
-export function createDuel(
+export async function createDuel(
   studentId: string,
   groupId: string,
   opponentId: string,
   now: Date = new Date(),
-): DuelResult {
+): Promise<DuelResult> {
   void now;
   if (!groupId || !opponentId) return { ok: false, reason: "Pick someone to duel." };
   if (studentId === opponentId) return { ok: false, reason: "Pick someone else." };
 
-  const member = db
-    .prepare("SELECT 1 AS ok FROM group_members WHERE group_id = ? AND student_id = ?")
-    .get(groupId, studentId);
-  const opponent = db
-    .prepare("SELECT 1 AS ok FROM group_members WHERE group_id = ? AND student_id = ?")
-    .get(groupId, opponentId);
+  const member = await runSqlOne<{ ok: number }>(
+    "SELECT 1 AS ok FROM group_members WHERE group_id = ? AND student_id = ?",
+    [groupId, studentId],
+  );
+  const opponent = await runSqlOne<{ ok: number }>(
+    "SELECT 1 AS ok FROM group_members WHERE group_id = ? AND student_id = ?",
+    [groupId, opponentId],
+  );
 
   if (!member || !opponent) {
     return { ok: false, reason: "Both of you need to be in that group." };
   }
 
-  const open = db
-    .prepare(
-      `SELECT 1 AS ok FROM duels
-        WHERE group_id = ? AND status IN ('pending', 'active')
-          AND ((challenger_id = ? AND opponent_id = ?)
-            OR (challenger_id = ? AND opponent_id = ?))`,
-    )
-    .get(groupId, studentId, opponentId, opponentId, studentId);
+  const open = await runSqlOne<{ ok: number }>(
+    `SELECT 1 AS ok FROM duels
+      WHERE group_id = ? AND status IN ('pending', 'active')
+        AND ((challenger_id = ? AND opponent_id = ?)
+          OR (challenger_id = ? AND opponent_id = ?))`,
+    [groupId, studentId, opponentId, opponentId, studentId],
+  );
 
   if (open) return { ok: false, reason: "You already have a duel open with them." };
 
-  db.prepare(
+  await runSqlExec(
     `INSERT INTO duels
        (id, group_id, challenger_id, opponent_id, status, created_at)
      VALUES (?, ?, ?, ?, 'pending', ?)`,
-  ).run(randomUUID(), groupId, studentId, opponentId, toDateTime(now));
+    [randomUUID(), groupId, studentId, opponentId, toDateTime(now)],
+  );
 
   return { ok: true, reason: null };
 }
 
 /** The opponent accepts or declines a pending invite. */
-export function respondToDuel(
+export async function respondToDuel(
   studentId: string,
   duelId: string,
   accept: boolean,
   now: Date = new Date(),
-): DuelResult {
-  const duel = db
-    .prepare("SELECT opponent_id, status FROM duels WHERE id = ?")
-    .get(duelId) as { opponent_id: string; status: DuelStatus } | undefined;
+): Promise<DuelResult> {
+  const duel = (await runSqlOne<{ opponent_id: string; status: DuelStatus }>(
+    "SELECT opponent_id, status FROM duels WHERE id = ?",
+    [duelId],
+  )) as { opponent_id: string; status: DuelStatus } | undefined;
 
   if (!duel || duel.opponent_id !== studentId) {
     return { ok: false, reason: "That invite is not yours to answer." };
@@ -409,17 +411,18 @@ export function respondToDuel(
   }
 
   if (!accept) {
-    db.prepare("UPDATE duels SET status = 'declined' WHERE id = ?").run(duelId);
+    await runSqlExec("UPDATE duels SET status = 'declined' WHERE id = ?", [duelId]);
     return { ok: true, reason: null };
   }
 
   const start = startOfDay(now);
   const end = addDays(start, DUEL_DAYS - 1);
 
-  db.prepare(
+  await runSqlExec(
     `UPDATE duels SET status = 'active', start_date = ?, end_date = ?
       WHERE id = ? AND status = 'pending'`,
-  ).run(toDateKey(start), toDateKey(end), duelId);
+    [toDateKey(start), toDateKey(end), duelId],
+  );
 
   return { ok: true, reason: null };
 }

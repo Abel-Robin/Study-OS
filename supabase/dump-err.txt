@@ -1,0 +1,2 @@
+Invalid value for flag --output: "sql". Expected: "env" | "pretty" | "json" | "toml" | "yaml" | "table" | "csv"
+Try rerunning the command with --debug to troubleshoot the error.

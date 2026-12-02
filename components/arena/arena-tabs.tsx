@@ -8,6 +8,7 @@ export const ARENA_TABS = [
   { href: "/arena/quests", label: "Quests" },
   { href: "/arena/progress", label: "Progress" },
   { href: "/arena/collection", label: "Collection" },
+  { href: "/arena/season", label: "Season" },
   { href: "/arena/shop", label: "Shop" },
   { href: "/arena/ranks", label: "Ranks" },
 ] as const;

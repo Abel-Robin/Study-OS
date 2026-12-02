@@ -2,7 +2,7 @@ import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { createGroupAction, joinGroupAction } from "@/app/actions/groups";
-import { db } from "@/lib/db";
+import { runSql } from "@/lib/db";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 interface GroupRow {
@@ -20,15 +20,14 @@ export default async function GroupsPage() {
     redirect("/");
   }
 
-  const groups = db
-    .prepare(
-      `SELECT g.id, g.name, g.invite_code,
-              (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id) AS member_count
-         FROM groups g
-         JOIN group_members me ON me.group_id = g.id AND me.student_id = ?
-        ORDER BY g.created_at DESC`,
-    )
-    .all(student.id) as GroupRow[];
+  const groups = (await runSql<GroupRow>(
+    `SELECT g.id, g.name, g.invite_code,
+            (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id) AS member_count
+       FROM groups g
+       JOIN group_members me ON me.group_id = g.id AND me.student_id = ?
+      ORDER BY g.created_at DESC`,
+    [student.id],
+  )) as GroupRow[];
 
   return (
     <div className="space-y-6">

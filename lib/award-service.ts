@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { checkStreakAchievements } from "./achievements";
-import { db } from "./db";
+import { runSql, runSqlOne, runSqlExec } from "./db";
 import { COMBO_TIERS, MULTIPLIER_CAP } from "./gamification";
 import { addDays, startOfDay, toDateKey, toDateTime } from "./quests";
 import type { FocusSessionResult } from "./types";
@@ -110,10 +110,11 @@ export function xpMultiplier(streak: number, comboDays: number): number {
  * Moves the combo forward when a daily quest is claimed. A missed day resets
  * it to one.
  */
-export function advanceCombo(studentId: string, now: Date = new Date()): void {
-  const row = db
-    .prepare("SELECT combo_days, combo_last_date FROM students WHERE id = ?")
-    .get(studentId) as { combo_days: number; combo_last_date: string | null } | undefined;
+export async function advanceCombo(studentId: string, now: Date = new Date()): Promise<void> {
+  const row = (await runSqlOne<{ combo_days: number; combo_last_date: string | null }>(
+    "SELECT combo_days, combo_last_date FROM students WHERE id = ?",
+    [studentId],
+  )) as { combo_days: number; combo_last_date: string | null } | undefined;
 
   if (!row) return;
 
@@ -123,27 +124,24 @@ export function advanceCombo(studentId: string, now: Date = new Date()): void {
   const yesterday = toDateKey(addDays(startOfDay(now), -1));
   const days = row.combo_last_date === yesterday ? Math.max(1, row.combo_days) + 1 : 1;
 
-  db.prepare("UPDATE students SET combo_days = ?, combo_last_date = ? WHERE id = ?").run(
+  await runSqlExec("UPDATE students SET combo_days = ?, combo_last_date = ? WHERE id = ?", [
     days,
     today,
     studentId,
-  );
+  ]);
 }
 
-export function xpEarnedToday(studentId: string, now: Date = new Date()): number {
+export async function xpEarnedToday(studentId: string, now: Date = new Date()): Promise<number> {
   const dayStart = startOfDay(now);
   const dayEnd = new Date(dayStart);
   dayEnd.setDate(dayEnd.getDate() + 1);
 
-  const row = db
-    .prepare(
-      `SELECT COALESCE(SUM(amount), 0) AS total
-         FROM xp_events
-        WHERE student_id = ? AND created_at >= ? AND created_at < ?`,
-    )
-    .get(studentId, toDateTime(dayStart), toDateTime(dayEnd)) as {
-    total: number;
-  };
+  const row = (await runSqlOne<{ total: number }>(
+    `SELECT COALESCE(SUM(amount), 0) AS total
+       FROM xp_events
+      WHERE student_id = ? AND created_at >= ? AND created_at < ?`,
+    [studentId, toDateTime(dayStart), toDateTime(dayEnd)],
+  )) as { total: number };
 
   return row.total;
 }
@@ -152,53 +150,37 @@ export function xpEarnedToday(studentId: string, now: Date = new Date()): number
  * Credits stars and writes the ledger row that explains them. Used by rewards
  * that have a durable reference (a boss trophy, a calendar claim).
  */
-export function grantStarsEntry(
+export async function grantStarsEntry(
   studentId: string,
   amount: number,
   reason: string,
   refType?: string,
   refId?: string,
   now: Date = new Date(),
-): number {
+): Promise<number> {
   const stars = Math.max(0, Math.floor(amount));
 
-  const run = db.transaction(() => {
-    if (stars > 0) {
-      db.prepare(
-        `INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        randomUUID(),
-        studentId,
-        stars,
-        reason,
-        refType ?? null,
-        refId ?? null,
-        toDateTime(now),
-      );
-      db.prepare("UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?").run(
-        stars,
-        studentId,
-      );
-    }
-  });
-
-  run();
-  return grantStars(studentId, 0);
+  if (stars > 0) {
+    await runSqlExec(
+      `INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [randomUUID(), studentId, stars, reason, refType ?? null, refId ?? null, toDateTime(now)],
+    );
+    await runSqlExec("UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?", [stars, studentId]);
+  }
+  return await grantStars(studentId, 0);
 }
 
-export function grantStars(studentId: string, amount: number): number {
+export async function grantStars(studentId: string, amount: number): Promise<number> {
   const stars = Math.max(0, Math.floor(amount));
   if (stars > 0) {
-    db.prepare("UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?").run(
-      stars,
-      studentId,
-    );
+    await runSqlExec("UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?", [stars, studentId]);
   }
 
-  const row = db
-    .prepare("SELECT stars_balance FROM students WHERE id = ?")
-    .get(studentId) as { stars_balance: number } | undefined;
+  const row = (await runSqlOne<{ stars_balance: number }>(
+    "SELECT stars_balance FROM students WHERE id = ?",
+    [studentId],
+  )) as { stars_balance: number } | undefined;
 
   return row?.stars_balance ?? 0;
 }
@@ -208,71 +190,65 @@ export function grantStars(studentId: string, amount: number): number {
  * does not fit today stays at the front of the queue for tomorrow, so a quest
  * claimed on a busy day is never worth less than its reward.
  */
-export function releaseBankedXp(studentId: string, now: Date = new Date()): void {
+export async function releaseBankedXp(studentId: string, now: Date = new Date()): Promise<void> {
   const today = toDateKey(startOfDay(now));
 
-  const run = db.transaction((): void => {
-    const rows = db
-      .prepare(
-        `SELECT id, amount
-           FROM xp_bank
-          WHERE student_id = ? AND paid_at IS NULL AND available_date <= ?
-          ORDER BY available_date, created_at`,
-      )
-      .all(studentId, today) as { id: string; amount: number }[];
+  const rows = (await runSql<{ id: string; amount: number }>(
+    `SELECT id, amount
+       FROM xp_bank
+      WHERE student_id = ? AND paid_at IS NULL AND available_date <= ?
+      ORDER BY available_date, created_at`,
+    [studentId, today],
+  )) as { id: string; amount: number }[];
 
-    for (const row of rows) {
-      const remaining = Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now));
-      const pay = Math.min(row.amount, remaining);
-      if (pay <= 0) break;
+  for (const row of rows) {
+    const remaining = Math.max(0, DAILY_XP_CAP - (await xpEarnedToday(studentId, now)));
+    const pay = Math.min(row.amount, remaining);
+    if (pay <= 0) break;
 
-      // Take the amount out of the queue before crediting it. The conditional
-      // update is the receipt, so two workers releasing at once cannot pay the
-      // same row twice.
-      const take = db
-        .prepare(
-          `UPDATE xp_bank
-              SET amount = amount - ?, paid_at = CASE WHEN amount - ? <= 0 THEN ? ELSE NULL END
-            WHERE id = ? AND paid_at IS NULL AND amount >= ?`,
-        )
-        .run(pay, pay, toDateTime(now), row.id, pay);
+    const updated = await runSql(
+      `UPDATE xp_bank
+          SET amount = amount - ?, paid_at = CASE WHEN amount - ? <= 0 THEN ? ELSE NULL END
+        WHERE id = ? AND paid_at IS NULL AND amount >= ?
+        RETURNING id`,
+      [pay, pay, toDateTime(now), row.id, pay],
+    );
 
-      if (take.changes === 0) continue;
+    if (updated.length === 0) continue;
 
-      db.prepare(
-        "INSERT INTO xp_events (id, student_id, amount, reason, created_at) VALUES (?, ?, ?, 'banked_xp', ?)",
-      ).run(randomUUID(), studentId, pay, toDateTime(now));
-      db.prepare("UPDATE students SET xp = xp + ? WHERE id = ?").run(pay, studentId);
-    }
-  });
-
-  run();
+    await runSqlExec(
+      "INSERT INTO xp_events (id, student_id, amount, reason, created_at) VALUES (?, ?, ?, 'banked_xp', ?)",
+      [randomUUID(), studentId, pay, toDateTime(now)],
+    );
+    await runSqlExec("UPDATE students SET xp = xp + ? WHERE id = ?", [pay, studentId]);
+  }
 }
 
 /** Queues capped XP for the next day and returns the amount banked. */
-export function bankXp(
+export async function bankXp(
   studentId: string,
   amount: number,
   reason: string,
   now: Date = new Date(),
   refType?: string,
   refId?: string,
-): void {
+): Promise<void> {
   const xp = Math.max(0, Math.floor(amount));
   if (xp === 0) return;
 
-  db.prepare(
+  await runSqlExec(
     `INSERT INTO xp_bank (id, student_id, amount, available_date, reason, ref_type, ref_id, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    randomUUID(),
-    studentId,
-    xp,
-    toDateKey(addDays(startOfDay(now), 1)),
-    reason,
-    refType ?? null,
-    refId ?? null,
-    toDateTime(now),
+    [
+      randomUUID(),
+      studentId,
+      xp,
+      toDateKey(addDays(startOfDay(now), 1)),
+      reason,
+      refType ?? null,
+      refId ?? null,
+      toDateTime(now),
+    ],
   );
 }
 
@@ -280,35 +256,32 @@ export function bankXp(
  * Credits one star per ten granted XP (focus time and study actions), capped at
  * 30 a day. Fixed quest and badge payouts do not pass through here.
  */
-export function grantXpStars(
+export async function grantXpStars(
   studentId: string,
   grantedXp: number,
   now: Date = new Date(),
-): number {
+): Promise<number> {
   const earned = Math.floor(Math.max(0, grantedXp) / XP_PER_STAR);
   if (earned === 0) return 0;
 
   const dayStart = startOfDay(now);
   const dayEnd = addDays(dayStart, 1);
-  const row = db
-    .prepare(
-      `SELECT COALESCE(SUM(amount), 0) AS total
-         FROM star_events
-        WHERE student_id = ? AND reason = 'xp_stars' AND created_at >= ? AND created_at < ?`,
-    )
-    .get(studentId, toDateTime(dayStart), toDateTime(dayEnd)) as { total: number };
+  const row = (await runSqlOne<{ total: number }>(
+    `SELECT COALESCE(SUM(amount), 0) AS total
+       FROM star_events
+      WHERE student_id = ? AND reason = 'xp_stars' AND created_at >= ? AND created_at < ?`,
+    [studentId, toDateTime(dayStart), toDateTime(dayEnd)],
+  )) as { total: number };
 
   const stars = Math.min(earned, Math.max(0, DAILY_STAR_CAP - row.total));
   if (stars === 0) return 0;
 
-  db.prepare(
+  await runSqlExec(
     `INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
      VALUES (?, ?, ?, 'xp_stars', NULL, NULL, ?)`,
-  ).run(randomUUID(), studentId, stars, toDateTime(now));
-  db.prepare("UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?").run(
-    stars,
-    studentId,
+    [randomUUID(), studentId, stars, toDateTime(now)],
   );
+  await runSqlExec("UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?", [stars, studentId]);
 
   return stars;
 }
@@ -318,29 +291,28 @@ export function grantXpStars(
  * bonus was already paid or queued, so a fully capped day cannot collect it
  * over and over while the ledger shows nothing.
  */
-export function grantFirstAction(studentId: string, now: Date = new Date()): XpGrant | null {
+export async function grantFirstAction(studentId: string, now: Date = new Date()): Promise<XpGrant | null> {
   const dayStart = startOfDay(now);
   const dayEnd = addDays(dayStart, 1);
-  const seen = db
-    .prepare(
-      `SELECT 1 AS seen FROM xp_events
-        WHERE student_id = ? AND reason = 'first_action' AND created_at >= ? AND created_at < ?
-        UNION ALL
-       SELECT 1 AS seen FROM xp_bank
-        WHERE student_id = ? AND reason = 'first_action' AND created_at >= ? AND created_at < ?
-        LIMIT 1`,
-    )
-    .get(
+  const seen = (await runSqlOne<{ seen: number }>(
+    `SELECT 1 AS seen FROM xp_events
+      WHERE student_id = ? AND reason = 'first_action' AND created_at >= ? AND created_at < ?
+      UNION ALL
+     SELECT 1 AS seen FROM xp_bank
+      WHERE student_id = ? AND reason = 'first_action' AND created_at >= ? AND created_at < ?
+      LIMIT 1`,
+    [
       studentId,
       toDateTime(dayStart),
       toDateTime(dayEnd),
       studentId,
       toDateTime(dayStart),
       toDateTime(dayEnd),
-    ) as { seen: number } | undefined;
+    ],
+  )) as { seen: number } | undefined;
 
   if (seen) return null;
-  return grantXP(studentId, 5, "first_action", now);
+  return await grantXP(studentId, 5, "first_action", now);
 }
 
 export interface XpGrant {
@@ -359,76 +331,72 @@ export interface XpGrant {
  * Credits XP (scaled by the streak multiplier) while respecting the rolling
  * 300 XP daily cap, and records every credited grant in xp_events.
  */
-export function grantXP(
+export async function grantXP(
   studentId: string,
   baseAmount: number,
   reason: string,
   now: Date = new Date(),
   options: { refType?: string; refId?: string; combo?: boolean } = {},
-): XpGrant {
-  const run = db.transaction((): XpGrant => {
-    // Older overflow is paid before this grant so the queue keeps moving.
-    releaseBankedXp(studentId, now);
+): Promise<XpGrant> {
+  // Older overflow is paid before this grant so the queue keeps moving.
+  await releaseBankedXp(studentId, now);
 
-    const student = db
-      .prepare("SELECT xp, streak, combo_days, combo_last_date FROM students WHERE id = ?")
-      .get(studentId) as
-      | { xp: number; streak: number; combo_days: number; combo_last_date: string | null }
-      | undefined;
+  const student = (await runSqlOne<{ xp: number; streak: number; combo_days: number; combo_last_date: string | null }>(
+    "SELECT xp, streak, combo_days, combo_last_date FROM students WHERE id = ?",
+    [studentId],
+  )) as { xp: number; streak: number; combo_days: number; combo_last_date: string | null } | undefined;
 
-    if (!student) {
-      return {
-        baseAmount,
-        multiplier: 1,
-        scaled: 0,
-        granted: 0,
-        remainingAfter: 0,
-        totalXp: 0,
-        level: 1,
-        rank: rankForLevel(1),
-      };
-    }
-
-    // Only quest claims read the combo; every other grant takes the streak
-    // multiplier alone.
-    const multiplier = options.combo
-      ? xpMultiplier(
-          student.streak,
-          effectiveComboDays(student.combo_days, student.combo_last_date, now),
-        )
-      : streakMultiplier(student.streak);
-    const scaled = Math.round(Math.max(0, baseAmount) * multiplier);
-    const remaining = Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now));
-    const granted = Math.min(scaled, remaining);
-
-    if (granted > 0) {
-      db.prepare(
-        "INSERT INTO xp_events (id, student_id, amount, reason, created_at) VALUES (?, ?, ?, ?, ?)",
-      ).run(randomUUID(), studentId, granted, reason, toDateTime(now));
-      db.prepare("UPDATE students SET xp = xp + ? WHERE id = ?").run(granted, studentId);
-    }
-
-    // The cap is a delay, not a cut: whatever does not fit waits for tomorrow.
-    if (scaled > granted) {
-      bankXp(studentId, scaled - granted, reason, now, options.refType, options.refId);
-    }
-
-    const totalXp = student.xp + granted;
-    const level = levelFromXp(totalXp);
-
+  if (!student) {
     return {
       baseAmount,
-      multiplier,
-      scaled,
-      granted,
-      remainingAfter: remaining - granted,
-      totalXp,
-      level,
-      rank: rankForLevel(level),
+      multiplier: 1,
+      scaled: 0,
+      granted: 0,
+      remainingAfter: 0,
+      totalXp: 0,
+      level: 1,
+      rank: rankForLevel(1),
     };
-  });
+  }
 
-  return run();
+  const multiplier = options.combo
+    ? xpMultiplier(
+        student.streak,
+        effectiveComboDays(student.combo_days, student.combo_last_date, now),
+      )
+    : streakMultiplier(student.streak);
+  const scaled = Math.round(Math.max(0, baseAmount) * multiplier);
+  const remaining = Math.max(0, DAILY_XP_CAP - (await xpEarnedToday(studentId, now)));
+  const granted = Math.min(scaled, remaining);
+
+  if (granted > 0) {
+    await runSqlExec(
+      "INSERT INTO xp_events (id, student_id, amount, reason, created_at) VALUES (?, ?, ?, ?, ?)",
+      [randomUUID(), studentId, granted, reason, toDateTime(now)],
+    );
+    await runSqlExec("UPDATE students SET xp = xp + ? WHERE id = ?", [granted, studentId]);
+  }
+
+  if (scaled > granted) {
+    await bankXp(studentId, scaled - granted, reason, now, options.refType, options.refId);
+  }
+
+  const totalXp = student.xp + granted;
+  const level = levelFromXp(totalXp);
+
+  const { ensureBadges } = await import("./badges");
+  await ensureBadges(studentId, now);
+
+  return {
+    baseAmount,
+    multiplier,
+    scaled,
+    granted,
+    remainingAfter: remaining - granted,
+    totalXp,
+    level,
+    rank: rankForLevel(level),
+  };
 }
 
 /**
@@ -437,117 +405,114 @@ export function grantXP(
  * the multiplier-adjusted XP plus one star per ten granted XP, and awards any
  * newly crossed streak milestones.
  */
-export function recordFocusSession(
+export async function recordFocusSession(
   studentId: string,
   minutes: number,
   now: Date = new Date(),
-): FocusSessionResult {
+): Promise<FocusSessionResult> {
   const safeMinutes = Math.min(240, Math.max(1, Math.round(Number(minutes) || 0)));
 
-  const run = db.transaction((): FocusSessionResult => {
-    const todayStart = startOfDay(now);
+  const todayStart = startOfDay(now);
 
-    const prior = db
-      .prepare(
-        "SELECT MAX(substr(started_at, 1, 10)) AS day FROM focus_sessions WHERE student_id = ?",
-      )
-      .get(studentId) as { day: string | null } | undefined;
+  const prior = (await runSqlOne<{ day: string | null }>(
+    "SELECT MAX(substr(started_at, 1, 10)) AS day FROM focus_sessions WHERE student_id = ?",
+    [studentId],
+  )) as { day: string | null } | undefined;
 
-    const current = db
-      .prepare("SELECT streak, streak_freezes FROM students WHERE id = ?")
-      .get(studentId) as { streak: number; streak_freezes: number } | undefined;
+  const current = (await runSqlOne<{ streak: number; streak_freezes: number }>(
+    "SELECT streak, streak_freezes FROM students WHERE id = ?",
+    [studentId],
+  )) as { streak: number; streak_freezes: number } | undefined;
 
-    let streak = Math.max(1, current?.streak ?? 0);
-    let freezesUsed = 0;
+  let streak = Math.max(1, current?.streak ?? 0);
+  let freezesUsed = 0;
 
-    if (!prior?.day) {
-      streak = 1;
+  if (!prior?.day) {
+    streak = 1;
+  } else {
+    const lastDay = new Date(`${prior.day}T00:00:00`);
+    const gap = Math.round(
+      (todayStart.getTime() - lastDay.getTime()) / 86_400_000,
+    );
+
+    if (gap === 0) {
+      streak = Math.max(1, current?.streak ?? 1);
+    } else if (gap === 1) {
+      streak += 1;
     } else {
-      const lastDay = new Date(`${prior.day}T00:00:00`);
-      const gap = Math.round(
-        (todayStart.getTime() - lastDay.getTime()) / 86_400_000,
-      );
-
-      if (gap === 0) {
-        // Another session on the same day never advances the streak twice.
-        streak = Math.max(1, current?.streak ?? 1);
-      } else if (gap === 1) {
+      const missed = gap - 1;
+      if ((current?.streak_freezes ?? 0) >= missed) {
+        freezesUsed = missed;
         streak += 1;
       } else {
-        const missed = gap - 1;
-        // A freeze buys back one missed day. It is only spent when the held
-        // freezes cover the whole gap, otherwise the streak honestly restarts.
-        if ((current?.streak_freezes ?? 0) >= missed) {
-          freezesUsed = missed;
-          streak += 1;
-        } else {
-          streak = 1;
-        }
+        streak = 1;
       }
     }
+  }
 
-    db.prepare(
-      `UPDATE students
-          SET streak = ?, longest_streak = MAX(longest_streak, ?), streak_freezes = streak_freezes - ?
-        WHERE id = ?`,
-    ).run(streak, streak, freezesUsed, studentId);
+  await runSqlExec(
+    `UPDATE students
+        SET streak = ?, longest_streak = MAX(longest_streak, ?), streak_freezes = streak_freezes - ?
+      WHERE id = ?`,
+    [streak, streak, freezesUsed, studentId],
+  );
 
-    db.prepare(
-      "INSERT INTO focus_sessions (id, student_id, minutes, started_at) VALUES (?, ?, ?, ?)",
-    ).run(randomUUID(), studentId, safeMinutes, toDateTime(now));
+  await runSqlExec(
+    "INSERT INTO focus_sessions (id, student_id, minutes, started_at) VALUES (?, ?, ?, ?)",
+    [randomUUID(), studentId, safeMinutes, toDateTime(now)],
+  );
 
-    if (freezesUsed > 0) {
-      db.prepare(
-        `INSERT INTO xp_events (id, student_id, amount, reason, note, created_at)
-         VALUES (?, ?, 0, 'streak_freeze_used', ?, ?)`,
-      ).run(
+  if (freezesUsed > 0) {
+    await runSqlExec(
+      `INSERT INTO xp_events (id, student_id, amount, reason, note, created_at)
+       VALUES (?, ?, 0, 'streak_freeze_used', ?, ?)`,
+      [
         randomUUID(),
         studentId,
         `${freezesUsed} freeze${freezesUsed === 1 ? "" : "s"} covered ${freezesUsed} missed day${freezesUsed === 1 ? "" : "s"}`,
         toDateTime(now),
-      );
-    }
-
-    const grant = grantXP(
-      studentId,
-      safeMinutes * XP_PER_FOCUS_MINUTE,
-      "focus_session",
-      now,
+      ],
     );
+  }
 
-    const sessionStars = grantXpStars(studentId, grant.granted, now);
-    const firstAction = grantFirstAction(studentId, now);
+  const grant = await grantXP(
+    studentId,
+    safeMinutes * XP_PER_FOCUS_MINUTE,
+    "focus_session",
+    now,
+  );
 
-    const unlocks = checkStreakAchievements(studentId, now);
-    const achievementStars = unlocks.reduce((sum, item) => sum + item.stars, 0);
+  const sessionStars = await grantXpStars(studentId, grant.granted, now);
+  const firstAction = await grantFirstAction(studentId, now);
 
-    const student = db
-      .prepare("SELECT xp, streak, longest_streak FROM students WHERE id = ?")
-      .get(studentId) as { xp: number; streak: number; longest_streak: number };
+  const unlocks = await checkStreakAchievements(studentId, now);
+  const achievementStars = unlocks.reduce((sum, item) => sum + item.stars, 0);
 
-    const progress = levelProgress(student.xp);
+  const student = (await runSqlOne<{ xp: number; streak: number; longest_streak: number }>(
+    "SELECT xp, streak, longest_streak FROM students WHERE id = ?",
+    [studentId],
+  )) as { xp: number; streak: number; longest_streak: number };
 
-    return {
-      ok: true,
-      reason: null,
-      minutes: safeMinutes,
-      xp: grant.granted + (firstAction?.granted ?? 0),
-      stars: sessionStars + achievementStars,
-      multiplier: grant.multiplier,
-      streak: student.streak,
-      longestStreak: student.longest_streak,
-      freezesUsed,
-      level: progress.level,
-      rank: progress.rank,
-      achievements: unlocks.map(({ key, title, days, xp, stars }) => ({
-        key,
-        title,
-        days,
-        xp,
-        stars,
-      })),
-    };
-  });
+  const progress = levelProgress(student.xp);
 
-  return run();
+  return {
+    ok: true,
+    reason: null,
+    minutes: safeMinutes,
+    xp: grant.granted + (firstAction?.granted ?? 0),
+    stars: sessionStars + achievementStars,
+    multiplier: grant.multiplier,
+    streak: student.streak,
+    longestStreak: student.longest_streak,
+    freezesUsed,
+    level: progress.level,
+    rank: progress.rank,
+    achievements: unlocks.map(({ key, title, days, xp, stars }) => ({
+      key,
+      title,
+      days,
+      xp,
+      stars,
+    })),
+  };
 }

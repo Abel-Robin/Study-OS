@@ -8,7 +8,8 @@ export type NavIconName =
   | "profile"
   | "notifications"
   | "settings"
-  | "more";
+  | "more"
+  | "season";
 
 export interface NavLink {
   href: string;
@@ -45,4 +46,8 @@ export const MORE_LINKS: readonly NavLink[] = [
 export function isActivePath(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/";
   return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+export function getSeasonTabHref(): string {
+  return "/arena/season";
 }

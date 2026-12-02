@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { grantStarsEntry } from "./award-service";
-import { db } from "./db";
+import { runSql, runSqlOne, runSqlExec } from "./db";
 import { toDateTime } from "./quests";
 
 export type BadgeTier = "bronze" | "silver" | "gold";
@@ -168,15 +168,14 @@ export const BADGE_TRACKS: readonly BadgeTrack[] = [
   },
 ] as const;
 
-function comebacks(studentId: string): number {
-  const rows = db
-    .prepare(
-      `SELECT DISTINCT substr(started_at, 1, 10) AS day
-         FROM focus_sessions
-        WHERE student_id = ?
-        ORDER BY day ASC`,
-    )
-    .all(studentId) as { day: string }[];
+async function comebacks(studentId: string): Promise<number> {
+  const rows = (await runSql<{ day: string }>(
+    `SELECT DISTINCT substr(started_at, 1, 10) AS day
+       FROM focus_sessions
+      WHERE student_id = ?
+      ORDER BY day ASC`,
+    [studentId],
+  )) as { day: string }[];
 
   let count = 0;
   for (let index = 1; index < rows.length; index += 1) {
@@ -188,118 +187,71 @@ function comebacks(studentId: string): number {
   return count;
 }
 
-function metricValue(studentId: string, metric: BadgeMetric): number {
+async function metricValue(studentId: string, metric: BadgeMetric): Promise<number> {
   switch (metric) {
     case "focusDays": {
-      const row = db
-        .prepare(
-          "SELECT COUNT(DISTINCT substr(started_at, 1, 10)) AS total FROM focus_sessions WHERE student_id = ?",
-        )
-        .get(studentId) as { total: number };
+      const row = (await runSqlOne<{ total: number }>("SELECT COUNT(DISTINCT substr(started_at, 1, 10)) AS total FROM focus_sessions WHERE student_id = ?", [studentId])) as { total: number };
       return row.total;
     }
     case "topicsDone": {
-      const row = db
-        .prepare(
-          `SELECT COUNT(*) AS total FROM topics t
-             JOIN sheets s ON s.id = t.sheet_id
-            WHERE s.student_id = ? AND t.status = 'done'`,
-        )
-        .get(studentId) as { total: number };
+      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(*) AS total FROM topics t JOIN sheets s ON s.id = t.sheet_id WHERE s.student_id = ? AND t.status = 'done'`, [studentId])) as { total: number };
       return row.total;
     }
     case "minutes": {
-      const row = db
-        .prepare(
-          "SELECT COALESCE(SUM(minutes), 0) AS total FROM focus_sessions WHERE student_id = ?",
-        )
-        .get(studentId) as { total: number };
+      const row = (await runSqlOne<{ total: number }>("SELECT COALESCE(SUM(minutes), 0) AS total FROM focus_sessions WHERE student_id = ?", [studentId])) as { total: number };
       return row.total;
     }
     case "longestStreak": {
-      const row = db
-        .prepare("SELECT longest_streak FROM students WHERE id = ?")
-        .get(studentId) as { longest_streak: number } | undefined;
+      const row = (await runSqlOne<{ longest_streak: number }>("SELECT longest_streak FROM students WHERE id = ?", [studentId])) as { longest_streak: number } | undefined;
       return row?.longest_streak ?? 0;
     }
     case "bossesDefeated": {
-      const row = db
-        .prepare(
-          "SELECT COUNT(*) AS total FROM bosses WHERE student_id = ? AND defeated_at IS NOT NULL",
-        )
-        .get(studentId) as { total: number };
+      const row = (await runSqlOne<{ total: number }>("SELECT COUNT(*) AS total FROM bosses WHERE student_id = ? AND defeated_at IS NOT NULL", [studentId])) as { total: number };
       return row.total;
     }
     case "sheetsCompleted": {
-      const row = db
-        .prepare(
-          `SELECT COUNT(*) AS total FROM sheets s
-            WHERE s.student_id = ?
-              AND EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id)
-              AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id AND t.status <> 'done')`,
-        )
-        .get(studentId) as { total: number };
+      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(*) AS total FROM sheets s WHERE s.student_id = ? AND EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id) AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id AND t.status <> 'done')`, [studentId])) as { total: number };
       return row.total;
     }
     case "sessions": {
-      const row = db
-        .prepare("SELECT COUNT(*) AS total FROM focus_sessions WHERE student_id = ?")
-        .get(studentId) as { total: number };
+      const row = (await runSqlOne<{ total: number }>("SELECT COUNT(*) AS total FROM focus_sessions WHERE student_id = ?", [studentId])) as { total: number };
       return row.total;
     }
     case "lifetimeStars": {
-      const row = db
-        .prepare(
-          "SELECT COALESCE(SUM(amount), 0) AS total FROM star_events WHERE student_id = ? AND amount > 0",
-        )
-        .get(studentId) as { total: number };
+      const row = (await runSqlOne<{ total: number }>("SELECT COALESCE(SUM(amount), 0) AS total FROM star_events WHERE student_id = ? AND amount > 0", [studentId])) as { total: number };
       return row.total;
     }
     case "nightSessions": {
-      const row = db
-        .prepare(
-          `SELECT COUNT(*) AS total FROM focus_sessions
-            WHERE student_id = ? AND CAST(substr(started_at, 12, 2) AS INTEGER) >= 22`,
-        )
-        .get(studentId) as { total: number };
+      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(*) AS total FROM focus_sessions WHERE student_id = ? AND CAST(substr(started_at, 12, 2) AS INTEGER) >= 22`, [studentId])) as { total: number };
       return row.total;
     }
     case "earlySessions": {
-      const row = db
-        .prepare(
-          `SELECT COUNT(*) AS total FROM focus_sessions
-            WHERE student_id = ? AND CAST(substr(started_at, 12, 2) AS INTEGER) < 7`,
-        )
-        .get(studentId) as { total: number };
+      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(*) AS total FROM focus_sessions WHERE student_id = ? AND CAST(substr(started_at, 12, 2) AS INTEGER) < 7`, [studentId])) as { total: number };
       return row.total;
     }
     case "comebacks":
-      return comebacks(studentId);
+      return await comebacks(studentId);
   }
+  return 0;
 }
 
 /**
  * Old streak badges become the consistency tiers at zero stars, so nobody is
  * paid twice for the same achievement.
  */
-function seedLegacyConsistency(studentId: string, unlockedAt: string): void {
-  const existing = db
-    .prepare(
-      "SELECT COUNT(*) AS total FROM achievements WHERE student_id = ? AND badge_key LIKE 'consistency:%'",
-    )
-    .get(studentId) as { total: number };
+async function seedLegacyConsistency(studentId: string, unlockedAt: string): Promise<void> {
+  const existing = (await runSqlOne<{ total: number }>(
+    "SELECT COUNT(*) AS total FROM achievements WHERE student_id = ? AND badge_key LIKE 'consistency:%'",
+    [studentId],
+  )) as { total: number };
 
   if (existing.total > 0) return;
 
-  const legacy = new Set(
-    (
-      db
-        .prepare(
-          "SELECT badge_key FROM achievements WHERE student_id = ? AND badge_key LIKE 'streak_%'",
-        )
-        .all(studentId) as { badge_key: string }[]
-    ).map((row) => row.badge_key),
-  );
+  const legacyRows = (await runSql<{ badge_key: string }>(
+    "SELECT badge_key FROM achievements WHERE student_id = ? AND badge_key LIKE 'streak_%'",
+    [studentId],
+  )) as { badge_key: string }[];
+  const legacy = new Set(legacyRows.map((row) => row.badge_key));
 
   const mapping: { badge: string; tier: BadgeTier }[] = [
     { badge: "streak_7", tier: "bronze" },
@@ -310,22 +262,22 @@ function seedLegacyConsistency(studentId: string, unlockedAt: string): void {
   const track = BADGE_TRACKS.find((item) => item.key === "consistency");
   if (!track) return;
 
-  const insert = db.prepare(
-    `INSERT OR IGNORE INTO achievements
-       (id, student_id, badge_key, tier, title, description, xp_awarded, stars_awarded, unlocked_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)`,
-  );
-
   for (const entry of mapping) {
     if (!legacy.has(entry.badge)) continue;
-    insert.run(
-      randomUUID(),
-      studentId,
-      `consistency:${entry.tier}`,
-      entry.tier,
-      `${track.name} · ${entry.tier}`,
-      track.description,
-      unlockedAt,
+    await runSqlExec(
+      `INSERT INTO achievements
+         (id, student_id, badge_key, tier, title, description, xp_awarded, stars_awarded, unlocked_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
+       ON CONFLICT (student_id, badge_key) DO NOTHING`,
+      [
+        randomUUID(),
+        studentId,
+        `consistency:${entry.tier}`,
+        entry.tier,
+        `${track.name} · ${entry.tier}`,
+        track.description,
+        unlockedAt,
+      ],
     );
   }
 }
@@ -342,67 +294,56 @@ export interface UnlockedBadge {
  * Opens every badge the student now qualifies for. Safe to call on every page
  * load: an existing `track:tier` row stops a second payout.
  */
-export function ensureBadges(studentId: string, now: Date = new Date()): UnlockedBadge[] {
-  const run = db.transaction((): UnlockedBadge[] => {
+export async function ensureBadges(studentId: string, now: Date = new Date()): Promise<UnlockedBadge[]> {
     const unlockedAt = toDateTime(now);
-    seedLegacyConsistency(studentId, unlockedAt);
+    await seedLegacyConsistency(studentId, unlockedAt);
 
-    const owned = new Set(
-      (
-        db
-          .prepare("SELECT badge_key FROM achievements WHERE student_id = ?")
-          .all(studentId) as { badge_key: string }[]
-      ).map((row) => row.badge_key),
-    );
+    const ownedRows = (await runSql<{ badge_key: string }>(
+      "SELECT badge_key FROM achievements WHERE student_id = ?",
+      [studentId],
+    )) as { badge_key: string }[];
+    const owned = new Set(ownedRows.map((row) => row.badge_key));
 
     const values = new Map<BadgeMetric, number>();
-    const valueFor = (metric: BadgeMetric): number => {
+    const valueFor = async (metric: BadgeMetric): Promise<number> => {
       const cached = values.get(metric);
       if (cached !== undefined) return cached;
-      const value = metricValue(studentId, metric);
+      const value = await metricValue(studentId, metric);
       values.set(metric, value);
       return value;
     };
 
-    const insert = db.prepare(
-      `INSERT OR IGNORE INTO achievements
-         (id, student_id, badge_key, tier, title, description, xp_awarded, stars_awarded, unlocked_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-    );
-
     const unlocked: UnlockedBadge[] = [];
 
     for (const track of BADGE_TRACKS) {
-      const value = valueFor(track.metric);
+      const value = await valueFor(track.metric);
 
       for (const tier of track.tiers) {
         const key = `${track.key}:${tier.tier}`;
         if (value < tier.target || owned.has(key)) continue;
 
         const stars = BADGE_TIER_STARS[tier.tier];
-        const result = insert.run(
-          randomUUID(),
-          studentId,
-          key,
-          tier.tier,
-          `${track.name} · ${tier.tier}`,
-          track.description,
-          stars,
-          unlockedAt,
+        const inserted = await runSql(
+          `INSERT INTO achievements
+             (id, student_id, badge_key, tier, title, description, xp_awarded, stars_awarded, unlocked_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+           ON CONFLICT (student_id, badge_key) DO NOTHING
+           RETURNING id`,
+          [
+            randomUUID(),
+            studentId,
+            key,
+            tier.tier,
+            `${track.name} · ${tier.tier}`,
+            track.description,
+            stars,
+            unlockedAt,
+          ],
         );
 
-        // Two page loads can race here. The unique index lets exactly one
-        // insert through, and only that one is allowed to pay the stars.
-        if (result.changes === 0) continue;
+        if (inserted.length === 0) continue;
 
-        grantStarsEntry(
-          studentId,
-          stars,
-          `badge:${track.key}`,
-          "badge",
-          key,
-          now,
-        );
+        await grantStarsEntry(studentId, stars, `badge:${track.key}`, "badge", key, now);
         owned.add(key);
         unlocked.push({
           key,
@@ -415,9 +356,6 @@ export function ensureBadges(studentId: string, now: Date = new Date()): Unlocke
     }
 
     return unlocked;
-  });
-
-  return run();
 }
 
 export interface BadgeTierView {
@@ -453,22 +391,19 @@ export interface BadgeCollection {
   trophies: TrophyView[];
 }
 
-export function getBadgeCollection(
+export async function getBadgeCollection(
   studentId: string,
   now: Date = new Date(),
-): BadgeCollection {
-  ensureBadges(studentId, now);
+): Promise<BadgeCollection> {
+  const ownedRows = (await runSql<{ badge_key: string }>(
+    "SELECT badge_key FROM achievements WHERE student_id = ?",
+    [studentId],
+  )) as { badge_key: string }[];
+  const owned = new Set(ownedRows.map((row) => row.badge_key));
 
-  const owned = new Set(
-    (
-      db
-        .prepare("SELECT badge_key FROM achievements WHERE student_id = ?")
-        .all(studentId) as { badge_key: string }[]
-    ).map((row) => row.badge_key),
-  );
-
-  const tracks: BadgeTrackView[] = BADGE_TRACKS.map((track) => {
-    const value = metricValue(studentId, track.metric);
+  const tracks: BadgeTrackView[] = await Promise.all(
+    BADGE_TRACKS.map(async (track) => {
+      const value = await metricValue(studentId, track.metric);
     const tiers: BadgeTierView[] = track.tiers.map((tier) => ({
       tier: tier.tier,
       target: tier.target,
@@ -488,18 +423,23 @@ export function getBadgeCollection(
       tiers,
       nextTarget: pending ? pending.target : null,
     };
-  });
+  }));
 
-  const trophies = db
-    .prepare(
-      `SELECT i.item_key, i.acquired_at, b.name, s.title, s.subject
-         FROM inventory i
-         JOIN bosses b ON i.item_key = 'trophy:' || b.id
-         LEFT JOIN sheets s ON s.id = b.sheet_id
-        WHERE i.student_id = ? AND i.item_key LIKE 'trophy:%'
-        ORDER BY i.acquired_at DESC`,
-    )
-    .all(studentId) as {
+  const trophies = (await runSql<{
+    item_key: string;
+    acquired_at: string;
+    name: string;
+    title: string | null;
+    subject: string | null;
+  }>(
+    `SELECT i.item_key, i.acquired_at, b.name, s.title, s.subject
+       FROM inventory i
+       JOIN bosses b ON i.item_key = 'trophy:' || b.id
+       LEFT JOIN sheets s ON s.id = b.sheet_id
+      WHERE i.student_id = ? AND i.item_key LIKE 'trophy:%'
+      ORDER BY i.acquired_at DESC`,
+    [studentId],
+  )) as {
     item_key: string;
     acquired_at: string;
     name: string;
@@ -526,3 +466,4 @@ export function getBadgeCollection(
     })),
   };
 }
+

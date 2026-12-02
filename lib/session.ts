@@ -1,7 +1,8 @@
 import "server-only";
 
+import { cache } from "react";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { db } from "./db";
+import { runSqlOne, runSqlExec } from "./db";
 import { toDateTime } from "./quests";
 import { sessionSecret } from "./session-secret";
 import type { Student } from "./types";
@@ -55,33 +56,33 @@ function verifySessionCookieValue(cookieValue: string): string | null {
   return studentId;
 }
 
-export async function getStudent(cookieValue: string): Promise<Student | null> {
+export const getStudent = cache(async (cookieValue: string): Promise<Student | null> => {
   const studentId = verifySessionCookieValue(cookieValue);
   if (!studentId) return null;
 
-  const student = db
-    .prepare("SELECT * FROM students WHERE id = ?")
-    .get(studentId) as Student | undefined;
+  const student = (await runSqlOne<Student>(
+    "SELECT * FROM students WHERE id = ?",
+    [studentId],
+  )) as Student | undefined;
 
   return student ?? null;
-}
+});
 
 export async function signInStudent(
   displayName: string,
   classLevel: string,
   now: Date = new Date(),
 ): Promise<Student> {
-  const existing = db
-    .prepare(
-      "SELECT * FROM students WHERE lower(display_name) = lower(?) ORDER BY created_at LIMIT 1",
-    )
-    .get(displayName) as Student | undefined;
+  const existing = (await runSqlOne<Student>(
+    "SELECT * FROM students WHERE lower(display_name) = lower(?) ORDER BY created_at LIMIT 1",
+    [displayName],
+  )) as Student | undefined;
 
   if (existing) {
-    db.prepare("UPDATE students SET class_level = ? WHERE id = ?").run(
+    await runSqlExec("UPDATE students SET class_level = ? WHERE id = ?", [
       classLevel || existing.class_level,
       existing.id,
-    );
+    ]);
     return {
       ...existing,
       class_level: classLevel || existing.class_level,
@@ -100,15 +101,19 @@ export async function signInStudent(
     show_on_leaderboard: 1,
     quiet_mode: 0,
     streak_freezes: 0,
-    prestige_count: 0,
+        prestige_count: 0,
     hide_game: 0,
+    combo_days: 0,
+    combo_last_date: null,
+    last_exported_at: null,
   };
 
-  db.prepare(
+  await runSqlExec(
     `INSERT INTO students
        (id, display_name, class_level, created_at, xp, streak, longest_streak, stars_balance, show_on_leaderboard, quiet_mode, streak_freezes)
      VALUES (?, ?, ?, ?, 0, 0, 0, 0, 1, 0, 0)`,
-  ).run(student.id, student.display_name, student.class_level, student.created_at);
+    [student.id, student.display_name, student.class_level, student.created_at],
+  );
 
   return student;
 }

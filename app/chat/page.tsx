@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { db } from "@/lib/db";
+import { runSql } from "@/lib/db";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 interface ChatGroupRow {
@@ -20,17 +20,16 @@ export default async function ChatPage() {
     redirect("/");
   }
 
-  const groups = db
-    .prepare(
-      `SELECT g.id, g.name,
-              (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id) AS member_count,
-              (SELECT body FROM group_messages gm WHERE gm.group_id = g.id ORDER BY gm.created_at DESC LIMIT 1) AS last_message,
-              (SELECT created_at FROM group_messages gm WHERE gm.group_id = g.id ORDER BY gm.created_at DESC LIMIT 1) AS last_message_at
-         FROM groups g
-         JOIN group_members me ON me.group_id = g.id AND me.student_id = ?
-        ORDER BY last_message_at DESC NULLS LAST, g.created_at DESC`,
-    )
-    .all(student.id) as ChatGroupRow[];
+  const groups = (await runSql<ChatGroupRow>(
+    `SELECT g.id, g.name,
+            (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id) AS member_count,
+            (SELECT body FROM group_messages gm WHERE gm.group_id = g.id ORDER BY gm.created_at DESC LIMIT 1) AS last_message,
+            (SELECT created_at FROM group_messages gm WHERE gm.group_id = g.id ORDER BY gm.created_at DESC LIMIT 1) AS last_message_at
+       FROM groups g
+       JOIN group_members me ON me.group_id = g.id AND me.student_id = ?
+      ORDER BY last_message_at DESC NULLS LAST, g.created_at DESC`,
+    [student.id],
+  )) as ChatGroupRow[];
 
   return (
     <div className="space-y-6">

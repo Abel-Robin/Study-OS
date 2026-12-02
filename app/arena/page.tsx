@@ -12,8 +12,12 @@ import {
   PRESTIGE_MAX,
   PRESTIGE_STARS,
 } from "@/lib/prestige";
+import { getCurrentSeason, getSeasonOverview, seasonProgress, seasonXpFor } from "@/lib/seasons";
+import { getSeasonTabHref } from "@/lib/nav";
 import { getShopState } from "@/lib/shop";
 import { getStudent, readSessionCookie } from "@/lib/session";
+
+const SEASON_TIERS = 20;
 
 function Tile({
   label,
@@ -41,17 +45,26 @@ export default async function ArenaHomePage() {
     redirect("/");
   }
 
-  const overview = getArenaOverview(student.id);
+  const overview = await getArenaOverview(student.id);
   if (!overview) {
     redirect("/");
   }
 
-  const shop = getShopState(student.id);
+  const [shop, prestigeState, season, seasonOverview, bossBoardRaw] = await Promise.all([
+    getShopState(student.id),
+    getPrestigeState(student.id),
+    getCurrentSeason(),
+    getSeasonOverview(student.id),
+    getBossBoard(student.id),
+  ]);
   const look = shop ? equippedItems(shop) : null;
-  const prestigeState = getPrestigeState(student.id);
 
   const { progress, reward, activity, focus, sheets } = overview;
-  const bossBoard = getBossBoard(student.id).slice(0, 3);
+  const seasonXp = await seasonXpFor(student.id, season);
+  if (!seasonOverview) {
+    redirect("/");
+  }
+  const bossBoard = bossBoardRaw.slice(0, 3);
   const peakMinutes = Math.max(1, ...activity.map((day) => day.minutes));
   const activeSheets = sheets
     .filter((sheet) => sheet.total > 0 && sheet.done < sheet.total)
@@ -137,6 +150,38 @@ export default async function ArenaHomePage() {
               style={{ width: `${Math.round(progress.progress * 100)}%` }}
             />
           </div>
+        </div>
+      </section>
+
+      <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[0.65rem] uppercase tracking-[0.22em] text-ember-400">
+              {season.name}
+            </span>
+            <span className="rounded-full border border-white/10 bg-ink-900/60 px-2.5 py-1 text-xs text-white/50">
+              Tier {seasonProgress(seasonXp).tier + 1} of {SEASON_TIERS}
+            </span>
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-amber-500 via-amber-400 to-amber-300"
+                style={{
+                  width: `${Math.round(seasonProgress(seasonXp).progress * 100)}%`,
+                }}
+              />
+            </div>
+            <p className="mt-1.5 text-xs text-white/40">
+              {seasonXp} / 5000 season XP · {seasonOverview.daysLeft} day{seasonOverview.daysLeft === 1 ? "" : "s"} left
+            </p>
+          </div>
+          <Link
+            href={getSeasonTabHref()}
+            className="rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5 text-xs text-white/60 transition hover:bg-white/10 hover:text-white"
+          >
+            Season home
+          </Link>
         </div>
       </section>
 

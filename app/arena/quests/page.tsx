@@ -12,7 +12,7 @@ export default async function ArenaQuestsPage() {
     redirect("/");
   }
 
-  const board = getArenaQuestBoard(student.id);
+  const board = await getArenaQuestBoard(student.id);
 
   return <ArenaQuestBoardView board={board} />;
 }

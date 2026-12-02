@@ -31,10 +31,12 @@ export default async function FocusPage() {
   const hideGame = student.hide_game === 1;
   // Hidden game elements means no quests and no badge checks: the focus room
   // just logs sessions. Otherwise the Arena board is the only quest board.
-  const board = hideGame ? null : getArenaQuestBoard(student.id);
-  const achievements = hideGame ? [] : getAchievementOverview(student.id);
+  const [board, achievements, todayXp] = await Promise.all([
+    hideGame ? Promise.resolve(null) : getArenaQuestBoard(student.id),
+    hideGame ? Promise.resolve([]) : getAchievementOverview(student.id),
+    xpEarnedToday(student.id),
+  ]);
   const progress = levelProgress(student.xp);
-  const todayXp = xpEarnedToday(student.id);
   const multiplier = streakMultiplier(student.streak);
   const unlockedCount = achievements.filter((badge) => badge.unlockedAt).length;
 

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { BossCard } from "@/components/arena/boss-card";
 import { MasteryMap, type MasteryTopic } from "@/components/arena/mastery-map";
 import { getBossBoard } from "@/lib/bosses";
-import { db } from "@/lib/db";
+import { runSql } from "@/lib/db";
 import { formatDateLabel } from "@/lib/quests";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
@@ -27,23 +27,21 @@ export default async function ArenaProgressPage() {
     redirect("/");
   }
 
-  const bosses = getBossBoard(student.id);
-
-  const sheets = db
-    .prepare(
+  const [bosses, sheets, topics] = await Promise.all([
+    getBossBoard(student.id),
+    runSql<SheetRow>(
       "SELECT id, subject, title, exam_date FROM sheets WHERE student_id = ? ORDER BY created_at DESC",
-    )
-    .all(student.id) as SheetRow[];
-
-  const topics = db
-    .prepare(
+      [student.id],
+    ) as Promise<SheetRow[]>,
+    runSql<TopicRow>(
       `SELECT t.id, t.sheet_id, t.title, t.status
          FROM topics t
          JOIN sheets s ON s.id = t.sheet_id
         WHERE s.student_id = ?
-        ORDER BY t.rowid ASC`,
-    )
-    .all(student.id) as TopicRow[];
+        ORDER BY t.id ASC`,
+      [student.id],
+    ) as Promise<TopicRow[]>,
+  ]);
 
   const topicsBySheet = new Map<string, MasteryTopic[]>();
   for (const topic of topics) {

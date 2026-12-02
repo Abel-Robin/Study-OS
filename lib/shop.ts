@@ -1,8 +1,9 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { db } from "./db";
+import { runSql, runSqlOne, runSqlExec } from "./db";
 import { contrastRatio, meetsTextContrast, TEXT_COLOR } from "./contrast";
+import { getCurrentSeason, seasonProgress, seasonXpFor } from "./seasons";
 import { toDateTime } from "./quests";
 
 export type ShopCategory = "avatar" | "title" | "frame" | "banner" | "skin";
@@ -16,6 +17,10 @@ export interface ShopItem {
   glyph?: string;
   accent?: string;
   surface?: string;
+  seasonal?: boolean;
+  requiredTier?: number | null;
+  seasonalPrice?: number | null;
+  introducedSeason?: number | null;
 }
 
 export const STREAK_FREEZE_PRICE = 100;
@@ -80,6 +85,15 @@ export const SHOP_ITEMS: readonly ShopItem[] = (
     // Two companion skins.
     { key: "skin_mint", category: "skin", name: "Mint Companion", description: "Cooler company.", price: 250, accent: "#5eead4", surface: "#0b1220" },
     { key: "skin_frost", category: "skin", name: "Frost Companion", description: "For the last stretch.", price: 250, accent: "#93c5fd", surface: "#0f1a24" },
+
+    // Seasonal items: available at a discount during one season, then stay in
+    // the normal catalogue forever at the full price.
+    { key: "theme_dusk", category: "banner", name: "Dusk", description: "A dusk desk theme.", price: 60, seasonal: true, requiredTier: 6, seasonalPrice: 50, introducedSeason: 6, accent: "#8b5cf6", surface: "#14102a" },
+    { key: "frame_ember_seasonal", category: "frame", name: "Ember", description: "An ember avatar frame.", price: 60, seasonal: true, requiredTier: 8, seasonalPrice: 50, introducedSeason: 6, accent: "#ffb457", surface: "#101a2b" },
+    { key: "companion_skin_moth", category: "skin", name: "Moth", description: "A moth companion skin.", price: 90, seasonal: true, requiredTier: 12, seasonalPrice: 70, introducedSeason: 6, accent: "#a78bfa", surface: "#12101f" },
+    { key: "theme_abyss", category: "banner", name: "Abyss", description: "An abyss desk theme.", price: 90, seasonal: true, requiredTier: 12, seasonalPrice: 70, introducedSeason: 6, accent: "#1e3a8a", surface: "#0a1020" },
+    { key: "title_season_scholar", category: "title", name: "Season Scholar", description: "A seasonal title.", price: 120, seasonal: true, requiredTier: 16, seasonalPrice: 95, introducedSeason: 6, accent: "#fbbf24" },
+    { key: "frame_laurel", category: "frame", name: "Laurel", description: "A laurel avatar frame.", price: 160, seasonal: true, requiredTier: 16, seasonalPrice: 95, introducedSeason: 6, accent: "#34d399", surface: "#0f1a14" },
   ] satisfies ShopItem[]
 ).map(withSurface);
 
@@ -142,26 +156,30 @@ const EQUIPPED_COLUMNS: Record<ShopCategory, keyof EquippedView> = {
   skin: "skin",
 };
 
-export function getShopState(studentId: string): ShopState | null {
-  const student = db
-    .prepare("SELECT stars_balance, streak_freezes FROM students WHERE id = ?")
-    .get(studentId) as { stars_balance: number; streak_freezes: number } | undefined;
+export async function getShopState(studentId: string): Promise<ShopState | null> {
+  const student = (await runSqlOne<{ stars_balance: number; streak_freezes: number }>(
+    "SELECT stars_balance, streak_freezes FROM students WHERE id = ?",
+    [studentId],
+  )) as { stars_balance: number; streak_freezes: number } | undefined;
 
   if (!student) return null;
 
-  const owned = new Set(
-    (
-      db.prepare("SELECT item_key FROM inventory WHERE student_id = ?").all(studentId) as {
-        item_key: string;
-      }[]
-    ).map((row) => row.item_key),
-  );
+  const ownedRows = (await runSql<{ item_key: string }>(
+    "SELECT item_key FROM inventory WHERE student_id = ?",
+    [studentId],
+  )) as { item_key: string }[];
+  const owned = new Set(ownedRows.map((row) => row.item_key));
 
-  const row = db
-    .prepare(
-      "SELECT avatar_key, title_key, frame_key, banner_key, companion_skin FROM equipped WHERE student_id = ?",
-    )
-    .get(studentId) as
+  const row = (await runSqlOne<{
+    avatar_key: string | null;
+    title_key: string | null;
+    frame_key: string | null;
+    banner_key: string | null;
+    companion_skin: string | null;
+  }>(
+    "SELECT avatar_key, title_key, frame_key, banner_key, companion_skin FROM equipped WHERE student_id = ?",
+    [studentId],
+  )) as
     | {
         avatar_key: string | null;
         title_key: string | null;
@@ -202,85 +220,98 @@ export interface ShopResult {
 }
 
 /** Buys an item once. Stars leave the balance in the same transaction. */
-export function buyShopItem(
+export async function buyShopItem(
   studentId: string,
   key: string,
   now: Date = new Date(),
-): ShopResult {
+): Promise<ShopResult> {
   const item = findShopItem(key);
   if (!item) return { ok: false, reason: "That item is not in the shop.", stars: 0 };
 
-  const run = db.transaction((): ShopResult => {
-    const student = db
-      .prepare("SELECT stars_balance FROM students WHERE id = ?")
-      .get(studentId) as { stars_balance: number } | undefined;
+    const student = (await runSqlOne<{ stars_balance: number }>(
+      "SELECT stars_balance FROM students WHERE id = ?",
+      [studentId],
+    )) as { stars_balance: number } | undefined;
     if (!student) return { ok: false, reason: "No desk found.", stars: 0 };
 
-    if (student.stars_balance < item.price) {
+    let price = item.price;
+    let requiredTier: number | null = null;
+    if (item.seasonal) {
+      const season = await getCurrentSeason(now);
+      const seasonalNow = item.introducedSeason === season.number;
+      if (seasonalNow) {
+        price = item.seasonalPrice ?? item.price;
+        requiredTier = item.requiredTier ?? null;
+        if (requiredTier !== null) {
+          const xp = await seasonXpFor(studentId, season);
+          const tier = seasonProgress(xp).tier;
+          if (tier < requiredTier) {
+            return { ok: false, reason: `Reach tier ${requiredTier}.`, stars: student.stars_balance };
+          }
+        }
+      }
+    }
+
+    if (student.stars_balance < price) {
       return { ok: false, reason: "Not enough stars yet.", stars: student.stars_balance };
     }
 
-    const insert = db
-      .prepare(
-        `INSERT OR IGNORE INTO inventory (id, student_id, item_key, acquired_at)
-         VALUES (?, ?, ?, ?)`,
-      )
-      .run(randomUUID(), studentId, item.key, toDateTime(now));
+    const inserted = await runSql(
+      `INSERT INTO inventory (id, student_id, item_key, acquired_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (student_id, item_key) DO NOTHING
+       RETURNING id`,
+      [randomUUID(), studentId, item.key, toDateTime(now)],
+    );
 
-    if (insert.changes === 0) {
+    if (inserted.length === 0) {
       return { ok: false, reason: "You already own that.", stars: student.stars_balance };
     }
 
-    if (item.price > 0) {
-      db.prepare("UPDATE students SET stars_balance = stars_balance - ? WHERE id = ?").run(
-        item.price,
-        studentId,
-      );
-      db.prepare(
+    if (price > 0) {
+      await runSqlExec("UPDATE students SET stars_balance = stars_balance - ? WHERE id = ?", [price, studentId]);
+      await runSqlExec(
         `INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
          VALUES (?, ?, ?, ?, 'shop', ?, ?)`,
-      ).run(randomUUID(), studentId, -item.price, `shop:${item.key}`, item.key, toDateTime(now));
+        [randomUUID(), studentId, -price, `shop:${item.key}`, item.key, toDateTime(now)],
+      );
     }
 
-    return { ok: true, reason: null, stars: student.stars_balance - item.price };
-  });
-
-  return run();
+    return { ok: true, reason: null, stars: student.stars_balance - price };
 }
 
 /** Equips an item the student owns into its slot. */
-export function equipShopItem(studentId: string, key: string, now: Date = new Date()): ShopResult {
+export async function equipShopItem(studentId: string, key: string, now: Date = new Date()): Promise<ShopResult> {
   const item = findShopItem(key);
   if (!item) return { ok: false, reason: "That item is not in the shop.", stars: 0 };
 
   const column = CATEGORY_SLOTS[item.category];
 
-  const run = db.transaction((): ShopResult => {
-    const student = db
-      .prepare("SELECT stars_balance FROM students WHERE id = ?")
-      .get(studentId) as { stars_balance: number } | undefined;
+    const student = (await runSqlOne<{ stars_balance: number }>(
+      "SELECT stars_balance FROM students WHERE id = ?",
+      [studentId],
+    )) as { stars_balance: number } | undefined;
     if (!student) return { ok: false, reason: "No desk found.", stars: 0 };
 
-    const owned = db
-      .prepare("SELECT 1 AS owned FROM inventory WHERE student_id = ? AND item_key = ?")
-      .get(studentId, item.key);
+    const owned = await runSqlOne<{ owned: number }>(
+      "SELECT 1 AS owned FROM inventory WHERE student_id = ? AND item_key = ?",
+      [studentId, item.key],
+    );
     if (!owned) return { ok: false, reason: "Buy it first.", stars: student.stars_balance };
 
-    db.prepare(
+    await runSqlExec(
       `INSERT INTO equipped (student_id, updated_at) VALUES (?, ?)
        ON CONFLICT(student_id) DO NOTHING`,
-    ).run(studentId, toDateTime(now));
+      [studentId, toDateTime(now)],
+    );
 
-    db.prepare(`UPDATE equipped SET ${column} = ?, updated_at = ? WHERE student_id = ?`).run(
+    await runSqlExec(`UPDATE equipped SET ${column} = ?, updated_at = ? WHERE student_id = ?`, [
       item.key,
       toDateTime(now),
       studentId,
-    );
+    ]);
 
     return { ok: true, reason: null, stars: student.stars_balance };
-  });
-
-  return run();
 }
 
 export interface FreezeResult {
@@ -291,11 +322,11 @@ export interface FreezeResult {
 }
 
 /** Buys a streak freeze, up to three held at once. */
-export function buyStreakFreeze(studentId: string, now: Date = new Date()): FreezeResult {
-  const run = db.transaction((): FreezeResult => {
-    const student = db
-      .prepare("SELECT stars_balance, streak_freezes FROM students WHERE id = ?")
-      .get(studentId) as { stars_balance: number; streak_freezes: number } | undefined;
+export async function buyStreakFreeze(studentId: string, now: Date = new Date()): Promise<FreezeResult> {
+    const student = (await runSqlOne<{ stars_balance: number; streak_freezes: number }>(
+      "SELECT stars_balance, streak_freezes FROM students WHERE id = ?",
+      [studentId],
+    )) as { stars_balance: number; streak_freezes: number } | undefined;
 
     if (!student) {
       return { ok: false, reason: "No desk found.", freezes: 0, stars: 0 };
@@ -317,14 +348,16 @@ export function buyStreakFreeze(studentId: string, now: Date = new Date()): Free
       };
     }
 
-    db.prepare(
+    await runSqlExec(
       "UPDATE students SET stars_balance = stars_balance - ?, streak_freezes = streak_freezes + 1 WHERE id = ?",
-    ).run(STREAK_FREEZE_PRICE, studentId);
+      [STREAK_FREEZE_PRICE, studentId],
+    );
 
-    db.prepare(
+    await runSqlExec(
       `INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
        VALUES (?, ?, ?, 'shop:streak_freeze', 'streak_freeze', NULL, ?)`,
-    ).run(randomUUID(), studentId, -STREAK_FREEZE_PRICE, toDateTime(now));
+      [randomUUID(), studentId, -STREAK_FREEZE_PRICE, toDateTime(now)],
+    );
 
     return {
       ok: true,
@@ -332,7 +365,4 @@ export function buyStreakFreeze(studentId: string, now: Date = new Date()): Free
       freezes: student.streak_freezes + 1,
       stars: student.stars_balance - STREAK_FREEZE_PRICE,
     };
-  });
-
-  return run();
 }
