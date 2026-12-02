@@ -2,12 +2,13 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import {
+  comboMultiplier,
   DAILY_XP_CAP,
   grantStars,
   levelProgress,
   releaseBankedXp,
+  streakMultiplier,
   xpEarnedToday,
-  xpMultiplier,
   type LevelProgress,
 } from "./award-service";
 import { countClaimableQuests } from "./arena-quests";
@@ -138,8 +139,10 @@ export interface ArenaOverview {
   streak: number;
   longestStreak: number;
   stars: number;
+  /** Streak multiplier; the combo applies to quest claims only. */
   multiplier: number;
   comboDays: number;
+  comboMultiplier: number;
   todayXp: number;
   dailyCap: number;
   focus: { minutes: number; sessions: number };
@@ -229,8 +232,9 @@ export function getArenaOverview(studentId: string, now: Date = new Date()): Are
     streak: student.streak,
     longestStreak: student.longest_streak,
     stars: student.stars_balance,
-    multiplier: xpMultiplier(student.streak, student.combo_days),
+    multiplier: streakMultiplier(student.streak),
     comboDays: student.combo_days,
+    comboMultiplier: comboMultiplier(student.combo_days),
     todayXp: xpEarnedToday(studentId, now),
     dailyCap: DAILY_XP_CAP,
     focus: { minutes: todayFocus.minutes, sessions: todayFocus.sessions },

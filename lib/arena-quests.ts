@@ -459,10 +459,14 @@ export function claimArenaQuest(
       return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0, banked: 0 };
     }
 
-    // Claiming today's quest is what keeps the combo alive.
-    advanceCombo(studentId, now);
+    // Only a completed daily quest keeps the combo alive.
+    if (kind === "daily") advanceCombo(studentId, now);
 
-    const grant = grantXP(studentId, row.reward_xp, `quest:${kind}`, now, kind, row.id);
+    const grant = grantXP(studentId, row.reward_xp, `quest:${kind}`, now, {
+      refType: kind,
+      refId: row.id,
+      combo: true,
+    });
     grantStarsEntry(studentId, row.reward_stars, `quest:${kind}`, kind, row.id, now);
 
     return {

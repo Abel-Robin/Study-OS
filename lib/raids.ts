@@ -3,12 +3,8 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { grantStarsEntry, grantXP } from "./award-service";
 import { db } from "./db";
+import { RAID } from "./gamification";
 import { addDays, startOfIsoWeek, toDateKey, toDateTime } from "./quests";
-
-/** One weekly group goal, counted in finished topics. */
-export const RAID_TARGET = 15;
-export const RAID_REWARD_XP = 40;
-export const RAID_REWARD_STARS = 20;
 
 export interface RaidContribution {
   studentId: string;
@@ -19,8 +15,6 @@ export interface RaidContribution {
 }
 
 export interface RaidView {
-  id: string;
-  weekStart: string;
   target: number;
   progress: number;
   complete: boolean;
@@ -32,42 +26,53 @@ export interface RaidView {
 
 interface RaidRow {
   id: string;
-  week_start: string;
   target: number;
 }
 
-function currentWeek(now: Date): { start: Date; end: Date; key: string } {
+function weekWindow(now: Date): { start: Date; end: Date; key: string } {
   const start = startOfIsoWeek(now);
   return { start, end: addDays(start, 7), key: toDateKey(start) };
 }
 
-/** Every group has one raid per week; opening the page creates it once. */
+/**
+ * One raid per group per week. The goal is five finished topics per current
+ * member, so it grows when someone joins; an existing row is re-priced.
+ */
 function ensureRaid(groupId: string, now: Date): RaidRow {
-  const week = currentWeek(now);
+  const week = weekWindow(now);
+  const members = db
+    .prepare("SELECT COUNT(*) AS total FROM group_members WHERE group_id = ?")
+    .get(groupId) as { total: number };
+  const target = RAID.topicsPerMember * Math.max(1, members.total);
 
   db.prepare(
     `INSERT OR IGNORE INTO group_raids (id, group_id, week_start, target, created_at)
      VALUES (?, ?, ?, ?, ?)`,
-  ).run(randomUUID(), groupId, week.key, RAID_TARGET, toDateTime(now));
+  ).run(randomUUID(), groupId, week.key, target, toDateTime(now));
 
-  return db
-    .prepare("SELECT id, week_start, target FROM group_raids WHERE group_id = ? AND week_start = ?")
+  const raid = db
+    .prepare("SELECT id, target FROM group_raids WHERE group_id = ? AND week_start = ?")
     .get(groupId, week.key) as RaidRow;
+
+  if (raid.target !== target) {
+    db.prepare("UPDATE group_raids SET target = ? WHERE id = ?").run(target, raid.id);
+    raid.target = target;
+  }
+
+  return raid;
 }
 
-interface ContributionRow {
-  student_id: string;
-  display_name: string;
-  topics: number;
-}
-
-function contributionsFor(groupId: string, raidId: string, now: Date): RaidContribution[] {
-  const week = currentWeek(now);
+function contributionsFor(
+  groupId: string,
+  raidId: string,
+  studentId: string,
+  now: Date,
+): RaidContribution[] {
+  const week = weekWindow(now);
 
   const rows = db
     .prepare(
-      `SELECT st.id AS student_id, st.display_name,
-              COUNT(t.id) AS topics
+      `SELECT st.id AS student_id, st.display_name, COUNT(t.id) AS topics
          FROM group_members gm
          JOIN students st ON st.id = gm.student_id
          LEFT JOIN sheets sh ON sh.student_id = gm.student_id
@@ -80,12 +85,18 @@ function contributionsFor(groupId: string, raidId: string, now: Date): RaidContr
         GROUP BY st.id
         ORDER BY topics DESC, st.display_name COLLATE NOCASE`,
     )
-    .all(toDateTime(week.start), toDateTime(week.end), groupId) as ContributionRow[];
+    .all(toDateTime(week.start), toDateTime(week.end), groupId) as {
+    student_id: string;
+    display_name: string;
+    topics: number;
+  }[];
 
   const claimed = new Set(
     (
       db
-        .prepare("SELECT student_id FROM raid_contributions WHERE raid_id = ? AND claimed_at IS NOT NULL")
+        .prepare(
+          "SELECT student_id FROM raid_contributions WHERE raid_id = ? AND claimed_at IS NOT NULL",
+        )
         .all(raidId) as { student_id: string }[]
     ).map((row) => row.student_id),
   );
@@ -95,7 +106,7 @@ function contributionsFor(groupId: string, raidId: string, now: Date): RaidContr
     name: row.display_name,
     topics: row.topics,
     claimed: claimed.has(row.student_id),
-    isSelf: false,
+    isSelf: row.student_id === studentId,
   }));
 }
 
@@ -105,24 +116,17 @@ export function getGroupRaid(
   now: Date = new Date(),
 ): RaidView {
   const raid = ensureRaid(groupId, now);
-  const contributions = contributionsFor(groupId, raid.id, now).map((row) => ({
-    ...row,
-    isSelf: row.studentId === studentId,
-  }));
-
+  const contributions = contributionsFor(groupId, raid.id, studentId, now);
   const progress = contributions.reduce((sum, row) => sum + row.topics, 0);
   const mine = contributions.find((row) => row.isSelf);
-  const complete = progress >= raid.target;
 
   return {
-    id: raid.id,
-    weekStart: raid.week_start,
     target: raid.target,
     progress,
-    complete,
+    complete: progress >= raid.target,
     myTopics: mine?.topics ?? 0,
     myClaimed: mine?.claimed ?? false,
-    canClaim: complete && (mine?.topics ?? 0) > 0 && !(mine?.claimed ?? false),
+    canClaim: progress >= raid.target && (mine?.topics ?? 0) > 0 && !(mine?.claimed ?? false),
     contributions,
   };
 }
@@ -151,9 +155,9 @@ export function claimRaidReward(
   if (!member) return refused("You are not in that group.");
 
   const raid = ensureRaid(groupId, now);
-  const contributions = contributionsFor(groupId, raid.id, now);
+  const contributions = contributionsFor(groupId, raid.id, studentId, now);
   const total = contributions.reduce((sum, row) => sum + row.topics, 0);
-  const mine = contributions.find((row) => row.studentId === studentId);
+  const mine = contributions.find((row) => row.isSelf);
 
   if (total < raid.target) return refused("The raid is not finished yet.");
   if (!mine || mine.topics === 0) return refused("Finish a topic this week to share the reward.");
@@ -168,10 +172,13 @@ export function claimRaidReward(
 
     if (receipt.changes === 0) return refused("You already claimed this raid.");
 
-    const grant = grantXP(studentId, RAID_REWARD_XP, "raid", now, "raid", raid.id);
-    grantStarsEntry(studentId, RAID_REWARD_STARS, "raid", "raid", raid.id, now);
+    const grant = grantXP(studentId, RAID.rewardXp, "raid", now, {
+      refType: "raid",
+      refId: raid.id,
+    });
+    grantStarsEntry(studentId, RAID.rewardStars, "raid", "raid", raid.id, now);
 
-    return { ok: true, reason: null, xp: grant.granted, stars: RAID_REWARD_STARS };
+    return { ok: true, reason: null, xp: grant.granted, stars: RAID.rewardStars };
   });
 
   return run();

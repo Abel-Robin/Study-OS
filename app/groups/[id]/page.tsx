@@ -5,7 +5,8 @@ import { sendGroupMessageAction } from "@/app/actions/groups";
 import { claimRaidAction } from "@/app/actions/raids";
 import { levelProgress } from "@/lib/award-service";
 import { db } from "@/lib/db";
-import { getGroupRaid, RAID_REWARD_STARS, RAID_REWARD_XP } from "@/lib/raids";
+import { RAID } from "@/lib/gamification";
+import { getGroupRaid } from "@/lib/raids";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 interface GroupRow {
@@ -113,7 +114,7 @@ export default async function GroupPage({
               <h2 className="font-display text-xl text-white">Weekly raid</h2>
               <p className="mt-1 text-sm leading-relaxed text-white/50">
                 Finish {raid.target} topics together this week. Everyone who helped can claim{" "}
-                {RAID_REWARD_XP} XP and {RAID_REWARD_STARS} stars.
+                {RAID.rewardXp} XP and {RAID.rewardStars} stars.
               </p>
             </div>
             {raid.myClaimed ? (
@@ -127,7 +128,7 @@ export default async function GroupPage({
                   type="submit"
                   className="rounded-xl bg-ember-400 px-4 py-2 text-sm font-semibold text-ink-950 transition hover:bg-ember-300"
                 >
-                  Claim {RAID_REWARD_XP} XP
+                  Claim {RAID.rewardXp} XP
                 </button>
               </form>
             ) : (

@@ -141,8 +141,7 @@ export async function updateTopicStatusAction(formData: FormData): Promise<void>
         revision ? 15 : 10,
         revision ? "topic_revision_done" : "topic_done",
         now,
-        "topic",
-        topicId,
+        { refType: "topic", refId: topicId },
       );
       grantXpStars(student.id, grant.granted, now);
     }
@@ -156,7 +155,10 @@ export async function updateTopicStatusAction(formData: FormData): Promise<void>
       nowComplete &&
       !alreadyAwarded(student.id, "sheet", topic.sheet_id)
     ) {
-      const grant = grantXP(student.id, 50, "sheet_complete", now, "sheet", topic.sheet_id);
+      const grant = grantXP(student.id, 50, "sheet_complete", now, {
+        refType: "sheet",
+        refId: topic.sheet_id,
+      });
       grantXpStars(student.id, grant.granted, now);
     }
 

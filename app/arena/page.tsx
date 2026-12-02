@@ -106,7 +106,7 @@ export default async function ArenaHomePage() {
             </span>
             {overview.comboDays > 1 && (
               <span className="rounded-full border border-white/10 bg-ink-900/60 px-3 py-1.5 text-white/60">
-                {overview.comboDays} day combo
+                {overview.comboDays} day combo · ×{overview.comboMultiplier.toFixed(1)} quests
               </span>
             )}
             <span className="rounded-full border border-white/10 bg-ink-900/60 px-3 py-1.5 text-white/60">
@@ -164,7 +164,7 @@ export default async function ArenaHomePage() {
                   </button>
                   <p className="mt-1.5 max-w-[14rem] text-right text-[0.65rem] text-white/35">
                     Restores your XP and {prestigeState.event.starsSpent} stars until{" "}
-                    {prestigeState.event.undoEndsAt.slice(0, 10)}.
+                    {prestigeState.event.undoEndsAt}.
                   </p>
                 </form>
               ) : prestigeState.eligible ? (

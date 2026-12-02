@@ -1,9 +1,9 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { levelProgress, xpForLevel } from "./award-service";
+import { levelProgress } from "./award-service";
 import { db } from "./db";
-import { addDays, startOfDay, toDateTime } from "./quests";
+import { addDays, startOfDay, toDateKey, toDateTime } from "./quests";
 
 export const PRESTIGE_LEVEL = 50;
 export const PRESTIGE_STARS = 5;
@@ -11,17 +11,13 @@ export const PRESTIGE_MAX = 5;
 export const PRESTIGE_UNDO_DAYS = 7;
 
 export interface PrestigeEventView {
-  id: string;
-  createdAt: string;
   starsSpent: number;
-  canUndo: boolean;
   undoEndsAt: string;
 }
 
 export interface PrestigeState {
   level: number;
   count: number;
-  stars: number;
   eligible: boolean;
   /** The most recent prestige that can still be taken back. */
   event: PrestigeEventView | null;
@@ -44,16 +40,23 @@ function readStudent(studentId: string): StudentRow | undefined {
     .get(studentId) as StudentRow | undefined;
 }
 
-function latestOpenEvent(studentId: string): { id: string; created_at: string; stars_spent: number } | undefined {
+interface OpenPrestige {
+  id: string;
+  created_at: string;
+  stars_spent: number;
+  xp_before: number;
+}
+
+function latestOpenEvent(studentId: string): OpenPrestige | undefined {
   return db
     .prepare(
-      `SELECT id, created_at, stars_spent
+      `SELECT id, created_at, stars_spent, xp_before
          FROM prestige_events
         WHERE student_id = ? AND undone_at IS NULL
         ORDER BY created_at DESC
         LIMIT 1`,
     )
-    .get(studentId) as { id: string; created_at: string; stars_spent: number } | undefined;
+    .get(studentId) as OpenPrestige | undefined;
 }
 
 export function getPrestigeState(studentId: string, now: Date = new Date()): PrestigeState | null {
@@ -67,7 +70,6 @@ export function getPrestigeState(studentId: string, now: Date = new Date()): Pre
   return {
     level,
     count: student.prestige_count,
-    stars: student.stars_balance,
     eligible:
       level >= PRESTIGE_LEVEL &&
       student.prestige_count < PRESTIGE_MAX &&
@@ -75,11 +77,10 @@ export function getPrestigeState(studentId: string, now: Date = new Date()): Pre
     event:
       open && open.created_at >= undoCutoff
         ? {
-            id: open.id,
-            createdAt: open.created_at,
             starsSpent: open.stars_spent,
-            canUndo: true,
-            undoEndsAt: toDateTime(addDays(new Date(`${open.created_at.slice(0, 10)}T00:00:00`), PRESTIGE_UNDO_DAYS)),
+            undoEndsAt: toDateKey(
+              addDays(new Date(`${open.created_at.slice(0, 10)}T00:00:00`), PRESTIGE_UNDO_DAYS),
+            ),
           }
         : null,
   };
@@ -104,9 +105,6 @@ export function prestige(studentId: string, now: Date = new Date()): PrestigeRes
     }
     if (student.stars_balance < PRESTIGE_STARS) {
       return { ok: false, reason: `Prestige costs ${PRESTIGE_STARS} stars.` };
-    }
-    if (student.xp < xpForLevel(PRESTIGE_LEVEL)) {
-      return { ok: false, reason: "That level is not yours yet." };
     }
 
     db.prepare(
@@ -143,17 +141,13 @@ export function undoPrestige(studentId: string, now: Date = new Date()): Prestig
       return { ok: false, reason: "That prestige was already undone." };
     }
 
-    const event = db
-      .prepare("SELECT xp_before FROM prestige_events WHERE id = ?")
-      .get(open.id) as { xp_before: number };
-
     // Add back rather than overwrite: XP earned after the prestige happened is
     // real and must survive the undo.
     db.prepare(
       `UPDATE students
           SET xp = xp + ?, stars_balance = stars_balance + ?, prestige_count = MAX(0, prestige_count - 1)
         WHERE id = ?`,
-    ).run(event.xp_before, open.stars_spent, studentId);
+    ).run(open.xp_before, open.stars_spent, studentId);
 
     return { ok: true, reason: null };
   });

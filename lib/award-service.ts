@@ -3,6 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { checkStreakAchievements } from "./achievements";
 import { db } from "./db";
+import { COMBO_TIERS, MULTIPLIER_CAP } from "./gamification";
 import { addDays, startOfDay, toDateKey, toDateTime } from "./quests";
 import type { FocusSessionResult } from "./types";
 
@@ -80,32 +81,28 @@ export function streakMultiplier(streak: number): number {
  * It is the consistency half of the multiplier; the streak counts focus days.
  */
 export function comboMultiplier(days: number): number {
-  if (days >= 7) return 1.5;
-  if (days >= 5) return 1.3;
-  if (days >= 3) return 1.2;
-  if (days >= 2) return 1.1;
-  return 1;
+  return COMBO_TIERS.find((tier) => days >= tier.days)?.multiplier ?? 1;
 }
 
-/** Streak and combo stack, but never past a doubled reward. */
+/** Streak and combo stack, but never past the shared cap. */
 export function xpMultiplier(streak: number, comboDays: number): number {
   const combined = streakMultiplier(streak) * comboMultiplier(comboDays);
-  return Math.min(2, Math.round(combined * 100) / 100);
+  return Math.min(MULTIPLIER_CAP, Math.round(combined * 100) / 100);
 }
 
 /**
- * Moves the combo forward when a quest is claimed. One claim a day is enough;
- * a missed day resets it to one. Returns the new streak of days.
+ * Moves the combo forward when a daily quest is claimed. A missed day resets
+ * it to one.
  */
-export function advanceCombo(studentId: string, now: Date = new Date()): number {
+export function advanceCombo(studentId: string, now: Date = new Date()): void {
   const row = db
     .prepare("SELECT combo_days, combo_last_date FROM students WHERE id = ?")
     .get(studentId) as { combo_days: number; combo_last_date: string | null } | undefined;
 
-  if (!row) return 0;
+  if (!row) return;
 
   const today = toDateKey(startOfDay(now));
-  if (row.combo_last_date === today) return Math.max(1, row.combo_days);
+  if (row.combo_last_date === today) return;
 
   const yesterday = toDateKey(addDays(startOfDay(now), -1));
   const days = row.combo_last_date === yesterday ? Math.max(1, row.combo_days) + 1 : 1;
@@ -115,8 +112,6 @@ export function advanceCombo(studentId: string, now: Date = new Date()): number 
     today,
     studentId,
   );
-
-  return days;
 }
 
 export function xpEarnedToday(studentId: string, now: Date = new Date()): number {
@@ -197,10 +192,10 @@ export function grantStars(studentId: string, amount: number): number {
  * does not fit today stays at the front of the queue for tomorrow, so a quest
  * claimed on a busy day is never worth less than its reward.
  */
-export function releaseBankedXp(studentId: string, now: Date = new Date()): number {
+export function releaseBankedXp(studentId: string, now: Date = new Date()): void {
   const today = toDateKey(startOfDay(now));
 
-  const run = db.transaction((): number => {
+  const run = db.transaction((): void => {
     const rows = db
       .prepare(
         `SELECT id, amount
@@ -209,8 +204,6 @@ export function releaseBankedXp(studentId: string, now: Date = new Date()): numb
           ORDER BY available_date, created_at`,
       )
       .all(studentId, today) as { id: string; amount: number }[];
-
-    let released = 0;
 
     for (const row of rows) {
       const remaining = Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now));
@@ -234,14 +227,10 @@ export function releaseBankedXp(studentId: string, now: Date = new Date()): numb
         "INSERT INTO xp_events (id, student_id, amount, reason, created_at) VALUES (?, ?, ?, 'banked_xp', ?)",
       ).run(randomUUID(), studentId, pay, toDateTime(now));
       db.prepare("UPDATE students SET xp = xp + ? WHERE id = ?").run(pay, studentId);
-
-      released += pay;
     }
-
-    return released;
   });
 
-  return run();
+  run();
 }
 
 /** Queues capped XP for the next day and returns the amount banked. */
@@ -252,9 +241,9 @@ export function bankXp(
   now: Date = new Date(),
   refType?: string,
   refId?: string,
-): number {
+): void {
   const xp = Math.max(0, Math.floor(amount));
-  if (xp === 0) return 0;
+  if (xp === 0) return;
 
   db.prepare(
     `INSERT INTO xp_bank (id, student_id, amount, available_date, reason, ref_type, ref_id, created_at)
@@ -269,8 +258,6 @@ export function bankXp(
     refId ?? null,
     toDateTime(now),
   );
-
-  return xp;
 }
 
 /**
@@ -361,8 +348,7 @@ export function grantXP(
   baseAmount: number,
   reason: string,
   now: Date = new Date(),
-  refType?: string,
-  refId?: string,
+  options: { refType?: string; refId?: string; combo?: boolean } = {},
 ): XpGrant {
   const run = db.transaction((): XpGrant => {
     // Older overflow is paid before this grant so the queue keeps moving.
@@ -385,7 +371,11 @@ export function grantXP(
       };
     }
 
-    const multiplier = xpMultiplier(student.streak, student.combo_days);
+    // Only quest claims read the combo; every other grant takes the streak
+    // multiplier alone.
+    const multiplier = options.combo
+      ? xpMultiplier(student.streak, student.combo_days)
+      : streakMultiplier(student.streak);
     const scaled = Math.round(Math.max(0, baseAmount) * multiplier);
     const remaining = Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now));
     const granted = Math.min(scaled, remaining);
@@ -399,7 +389,7 @@ export function grantXP(
 
     // The cap is a delay, not a cut: whatever does not fit waits for tomorrow.
     if (scaled > granted) {
-      bankXp(studentId, scaled - granted, reason, now, refType, refId);
+      bankXp(studentId, scaled - granted, reason, now, options.refType, options.refId);
     }
 
     const totalXp = student.xp + granted;
