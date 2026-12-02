@@ -338,18 +338,37 @@ export async function awardQuest(
     achievements: AchievementSummary[];
   }
 
-  const run = db.transaction((): Reward | null => {
+  const definition = QUEST_DEFINITIONS[kind].find((item) => item.difficulty === difficulty);
+  if (!definition) {
+    return {
+      ok: false,
+      reason: "That quest does not exist.",
+      xp: 0,
+      stars: 0,
+      achievementXp: 0,
+      achievementStars: 0,
+      achievements: [],
+      alreadyCompleted: false,
+    };
+  }
+
+  const run = db.transaction((): Reward | "unfinished" | null => {
     const quest = db
       .prepare(
-        `SELECT id, reward_xp FROM ${table}
+        `SELECT id, target, reward_xp FROM ${table}
           WHERE student_id = ? AND difficulty = ? AND completed = 0 AND period_start = ?
           ORDER BY id LIMIT 1`,
       )
       .get(studentId, difficulty, bounds.start) as
-      | { id: string; reward_xp: number }
+      | { id: string; target: number; reward_xp: number }
       | undefined;
 
     if (!quest) return null;
+
+    // The reward is earned by the work, not by the click: the same metric the
+    // board shows must reach its target before anything is credited.
+    const progress = metricValue(studentId, definition.metric, bounds.start, bounds.end);
+    if (progress < quest.target) return "unfinished";
 
     const claim = db
       .prepare(`UPDATE ${table} SET completed = 1, completed_at = ? WHERE id = ? AND completed = 0`)
@@ -381,6 +400,19 @@ export async function awardQuest(
   });
 
   const reward = run();
+
+  if (reward === "unfinished") {
+    return {
+      ok: false,
+      reason: "That quest is not finished yet — keep going and come back.",
+      xp: 0,
+      stars: 0,
+      achievementXp: 0,
+      achievementStars: 0,
+      achievements: [],
+      alreadyCompleted: false,
+    };
+  }
 
   if (!reward) {
     return {

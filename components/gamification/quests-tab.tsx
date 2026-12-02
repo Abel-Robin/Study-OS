@@ -140,12 +140,14 @@ export function QuestsTab({
       {result && (
         <div
           className={`mt-4 rounded-2xl border px-4 py-3 text-sm ${
-            result.alreadyCompleted
+            !result.ok || result.alreadyCompleted
               ? "border-white/15 bg-white/5 text-white/70"
               : "border-emerald-400/30 bg-emerald-400/10 text-emerald-100"
           }`}
         >
-          {result.alreadyCompleted ? (
+          {!result.ok ? (
+            <span>{result.reason ?? "That quest could not be claimed."}</span>
+          ) : result.alreadyCompleted ? (
             <span>That quest was already claimed for this period. Nothing was added.</span>
           ) : (
             <span>
@@ -231,14 +233,20 @@ export function QuestsTab({
                 <button
                   type="button"
                   onClick={() => claim(quest.kind, quest.difficulty)}
-                  disabled={quest.completed || busy}
+                  disabled={quest.completed || busy || !ready}
                   className={`shrink-0 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
                     quest.completed
                       ? "cursor-default bg-emerald-400/15 text-emerald-200"
                       : "bg-ember-400 text-ink-950 hover:bg-ember-300 disabled:opacity-60"
                   }`}
                 >
-                  {quest.completed ? "Claimed" : busy ? "Claiming…" : "Claim reward"}
+                  {quest.completed
+                    ? "Claimed"
+                    : busy
+                      ? "Claiming…"
+                      : ready
+                        ? "Claim reward"
+                        : "Not finished yet"}
                 </button>
               </div>
             </li>
