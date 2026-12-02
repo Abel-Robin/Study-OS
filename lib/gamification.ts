@@ -26,6 +26,11 @@ const QUEST_TABLES = {
 
 const QUEST_KINDS = ["daily", "weekly", "monthly", "quarterly"] as const;
 
+/** Only the daily and weekly tables gained an Arena `quest_key` column. */
+function hasQuestKey(kind: QuestKind): kind is "daily" | "weekly" {
+  return kind === "daily" || kind === "weekly";
+}
+
 type QuestMetric = "sessions" | "focusDays" | "topicsDone" | "sheetsDone";
 
 interface QuestDefinition {
@@ -211,10 +216,16 @@ export function ensureQuests(studentId: string, now: Date = new Date()): void {
     for (const kind of QUEST_KINDS) {
       const bounds = periodBounds(kind, now);
       const table = QUEST_TABLES[kind];
+      // Arena rows share the daily and weekly tables; the monthly and quarterly
+      // tables only ever held legacy rows.
+      const keyFilter = hasQuestKey(kind) ? " AND quest_key IS NULL" : "";
 
+      // The legacy board counts and creates only its own rows, so the two
+      // systems never claim each other's quests.
       const existing = db
         .prepare(
-          `SELECT COUNT(*) AS total FROM ${table} WHERE student_id = ? AND period_start = ?`,
+          `SELECT COUNT(*) AS total FROM ${table}
+            WHERE student_id = ? AND period_start = ?${keyFilter}`,
         )
         .get(studentId, bounds.start) as { total: number };
 
@@ -249,11 +260,13 @@ function buildTier(studentId: string, kind: QuestKind, now: Date): QuestTierView
   const table = QUEST_TABLES[kind];
   const bounds = periodBounds(kind, now);
 
+  const keyFilter = hasQuestKey(kind) ? " AND quest_key IS NULL" : "";
+
   const rows = db
     .prepare(
       `SELECT id, difficulty, description, target, reward_xp, reward_stars, completed, completed_at
          FROM ${table}
-        WHERE student_id = ? AND period_start = ?
+        WHERE student_id = ? AND period_start = ?${keyFilter}
         ORDER BY CASE difficulty WHEN 'easy' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END`,
     )
     .all(studentId, bounds.start) as QuestRow[];
@@ -356,7 +369,9 @@ export async function awardQuest(
     const quest = db
       .prepare(
         `SELECT id, target, reward_xp FROM ${table}
-          WHERE student_id = ? AND difficulty = ? AND completed = 0 AND period_start = ?
+          WHERE student_id = ? AND difficulty = ? AND completed = 0 AND period_start = ?${
+            hasQuestKey(kind) ? " AND quest_key IS NULL" : ""
+          }
           ORDER BY id LIMIT 1`,
       )
       .get(studentId, difficulty, bounds.start) as
