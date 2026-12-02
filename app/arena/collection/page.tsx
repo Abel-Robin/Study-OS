@@ -91,13 +91,6 @@ export default async function ArenaCollectionPage() {
 
   const shop = getShopState(student.id);
   const look = shop ? equippedItems(shop) : null;
-  const lookNames = [
-    look?.avatar,
-    look?.title,
-    look?.frame,
-    look?.banner,
-    look?.skin,
-  ];
 
   return (
     <div className="space-y-6">
@@ -138,23 +131,26 @@ export default async function ArenaCollectionPage() {
         </div>
 
         <dl className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          {LOOK_SLOTS.map((slot, index) => (
-            <div
-              key={slot.key}
-              className="rounded-2xl border border-white/10 bg-ink-900/60 px-3 py-2"
-            >
-              <dt className="text-[0.6rem] uppercase tracking-[0.2em] text-white/35">
-                {slot.label}
-              </dt>
-              <dd
-                className={`mt-0.5 truncate text-xs ${
-                  lookNames[index] ? "text-white/80" : "text-white/35"
-                }`}
+          {LOOK_SLOTS.map((slot) => {
+            const item = look?.[slot.key] ?? null;
+            return (
+              <div
+                key={slot.key}
+                className="rounded-2xl border border-white/10 bg-ink-900/60 px-3 py-2"
               >
-                {lookNames[index]?.name ?? "Not equipped"}
-              </dd>
-            </div>
-          ))}
+                <dt className="text-[0.6rem] uppercase tracking-[0.2em] text-white/35">
+                  {slot.label}
+                </dt>
+                <dd
+                  className={`mt-0.5 truncate text-xs ${
+                    item ? "text-white/80" : "text-white/35"
+                  }`}
+                >
+                  {item?.name ?? "Not equipped"}
+                </dd>
+              </div>
+            );
+          })}
         </dl>
       </section>
       <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">

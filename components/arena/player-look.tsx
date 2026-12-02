@@ -18,7 +18,7 @@ export function equippedItems(state: ShopState) {
   };
 }
 
-/** The avatar with its equipped frame ring and avatar glyph. */
+/** The avatar with its equipped frame ring and avatar glyph. Without a frame it keeps the squared-off shape used elsewhere in the app. */
 export function PlayerAvatar({
   state,
   fallback,
@@ -35,7 +35,9 @@ export function PlayerAvatar({
   return (
     <span
       aria-hidden="true"
-      className={`grid shrink-0 place-items-center rounded-full border-2 font-semibold ${className} ${textClassName}`}
+              className={`grid shrink-0 place-items-center border-2 font-semibold ${
+          frame ? "rounded-full" : "rounded-2xl"
+        } ${className} ${textClassName}`}
       style={{
         borderColor: frame?.accent ?? "rgba(255,180,87,0.35)",
         backgroundColor: frame?.surface ?? "#101a2b",
