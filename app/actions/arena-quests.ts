@@ -31,7 +31,7 @@ export async function claimArenaQuestAction(
   const student = await currentStudent();
   if (!student) return refused("Your session ended — open the desk again.");
   if (student.hide_game === 1) return refused("Game elements are hidden in Settings.");
-  if ((kind !== "daily" && kind !== "weekly") || !questId) {
+  if ((kind !== "daily" && kind !== "weekly" && kind !== "monthly") || !questId) {
     return refused("That quest could not be claimed.");
   }
 

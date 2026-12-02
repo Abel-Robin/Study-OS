@@ -234,6 +234,7 @@ const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[
   { table: "xp_events", column: "note", ddl: "TEXT" },
   { table: "daily_quests", column: "quest_key", ddl: "TEXT" },
   { table: "weekly_quests", column: "quest_key", ddl: "TEXT" },
+  { table: "monthly_quests", column: "quest_key", ddl: "TEXT" },
 ];
 
 const INDEXES = `

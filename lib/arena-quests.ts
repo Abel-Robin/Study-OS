@@ -9,8 +9,10 @@ export const DAILY_QUEST_XP = 20;
 export const DAILY_QUEST_STARS = 5;
 export const WEEKLY_QUEST_XP = 75;
 export const WEEKLY_QUEST_STARS = 20;
+export const MONTHLY_QUEST_XP = 150;
+export const MONTHLY_QUEST_STARS = 30;
 
-export type ArenaQuestKind = "daily" | "weekly";
+export type ArenaQuestKind = "daily" | "weekly" | "monthly";
 
 type QuestMetric =
   | "sessions"
@@ -36,6 +38,9 @@ interface PoolQuest {
   description: string;
   target: number;
   metric: QuestMetric;
+  /** Monthly goals pay more as they get harder; the flat kind reward is the fallback. */
+  rewardXp?: number;
+  rewardStars?: number;
 }
 
 /**
@@ -64,9 +69,38 @@ export const WEEKLY_QUEST_POOL: readonly PoolQuest[] = [
   { difficulty: "stretch", description: "Finish a whole sheet", target: 1, metric: "sheetsCompleted" },
 ] as const;
 
+/** The same three monthlies every month: one month's worth of steady work. */
+export const MONTHLY_QUEST_POOL: readonly PoolQuest[] = [
+  {
+    difficulty: "easy",
+    description: "Study on twelve different days",
+    target: 12,
+    metric: "focusDays",
+    rewardXp: MONTHLY_QUEST_XP,
+    rewardStars: MONTHLY_QUEST_STARS,
+  },
+  {
+    difficulty: "medium",
+    description: "Finish thirty focus sessions",
+    target: 30,
+    metric: "sessions",
+    rewardXp: 250,
+    rewardStars: 50,
+  },
+  {
+    difficulty: "stretch",
+    description: "Finish three whole sheets",
+    target: 3,
+    metric: "sheetsCompleted",
+    rewardXp: 350,
+    rewardStars: 70,
+  },
+] as const;
+
 const QUEST_TABLES: Record<ArenaQuestKind, string> = {
   daily: "daily_quests",
   weekly: "weekly_quests",
+  monthly: "monthly_quests",
 };
 
 const DIFFICULTIES: readonly QuestDifficulty[] = ["easy", "medium", "stretch"];
@@ -184,71 +218,60 @@ interface QuestRow {
   quest_key: string;
 }
 
+const QUEST_KINDS: readonly ArenaQuestKind[] = ["daily", "weekly", "monthly"];
+
+function poolFor(kind: ArenaQuestKind, now: Date): readonly PoolQuest[] {
+  if (kind === "daily") return dailyQuestsFor(toDateKey(startOfDay(now)));
+  if (kind === "weekly") return WEEKLY_QUEST_POOL;
+  return MONTHLY_QUEST_POOL;
+}
+
+const KIND_REWARDS: Record<ArenaQuestKind, { xp: number; stars: number }> = {
+  daily: { xp: DAILY_QUEST_XP, stars: DAILY_QUEST_STARS },
+  weekly: { xp: WEEKLY_QUEST_XP, stars: WEEKLY_QUEST_STARS },
+  monthly: { xp: MONTHLY_QUEST_XP, stars: MONTHLY_QUEST_STARS },
+};
+
 /**
- * Writes this period's three dailies and three weeklies if they are missing.
- * Rows without a `quest_key` are the old fixed quests: they are left exactly
- * as they are and never counted as this period's board.
+ * Writes this period's three dailies, three weeklies and three monthlies if
+ * they are missing. Rows without a `quest_key` are the retired fixed quests:
+ * they are left exactly as they are and never counted as this period's board.
  */
 export function ensureArenaQuests(studentId: string, now: Date = new Date()): void {
   const run = db.transaction(() => {
-    const insert = db.prepare(
-      `INSERT OR IGNORE INTO daily_quests
-         (id, student_id, difficulty, description, target, reward_xp, reward_stars,
-          completed, completed_at, period_start, period_end, quest_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`,
-    );
+    for (const kind of QUEST_KINDS) {
+      const bounds = periodBounds(kind, now);
+      const table = QUEST_TABLES[kind];
 
-    const bounds = periodBounds("daily", now);
-    const dailyExisting = db
-      .prepare(
-        `SELECT COUNT(*) AS total FROM daily_quests
-          WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL`,
-      )
-      .get(studentId, bounds.start) as { total: number };
+      const existing = db
+        .prepare(
+          `SELECT COUNT(*) AS total FROM ${table}
+            WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL`,
+        )
+        .get(studentId, bounds.start) as { total: number };
 
-    if (dailyExisting.total === 0) {
-      for (const quest of dailyQuestsFor(toDateKey(startOfDay(now)))) {
-        insert.run(
-          `${studentId}:daily:${bounds.startDate}:${quest.metric}:${quest.target}`,
-          studentId,
-          quest.difficulty,
-          quest.description,
-          quest.target,
-          DAILY_QUEST_XP,
-          DAILY_QUEST_STARS,
-          bounds.start,
-          bounds.end,
-          questKey(quest),
-        );
-      }
-    }
+      if (existing.total > 0) continue;
 
-    const weeklyBounds = periodBounds("weekly", now);
-    const weeklyExisting = db
-      .prepare(
-        `SELECT COUNT(*) AS total FROM weekly_quests
-          WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL`,
-      )
-      .get(studentId, weeklyBounds.start) as { total: number };
-
-    if (weeklyExisting.total === 0) {
-      const insertWeekly = db.prepare(
-        `INSERT OR IGNORE INTO weekly_quests
+      const insert = db.prepare(
+        `INSERT OR IGNORE INTO ${table}
            (id, student_id, difficulty, description, target, reward_xp, reward_stars,
             completed, completed_at, period_start, period_end, quest_key)
          VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`,
       );
-      for (const quest of WEEKLY_QUEST_POOL) {
-        insertWeekly.run(
-          `${studentId}:weekly:${weeklyBounds.startDate}:${quest.metric}:${quest.target}`,
+
+      const rewards = KIND_REWARDS[kind];
+
+      for (const quest of poolFor(kind, now)) {
+        insert.run(
+          `${studentId}:${kind}:${bounds.startDate}:${quest.metric}:${quest.target}`,
           studentId,
           quest.difficulty,
           quest.description,
           quest.target,
-          WEEKLY_QUEST_XP,
-          WEEKLY_QUEST_STARS,
-          weeklyBounds.start,
-          weeklyBounds.end,
+          quest.rewardXp ?? rewards.xp,
+          quest.rewardStars ?? rewards.stars,
+          bounds.start,
+          bounds.end,
           questKey(quest),
         );
       }
@@ -274,8 +297,10 @@ export interface ArenaQuest {
 export interface ArenaQuestBoard {
   daily: ArenaQuest[];
   weekly: ArenaQuest[];
+  monthly: ArenaQuest[];
   dailyLabel: string;
   weeklyLabel: string;
+  monthlyLabel: string;
 }
 
 function readQuests(
@@ -339,14 +364,17 @@ export function getArenaQuestBoard(
   return {
     daily: readQuests(studentId, "daily", now),
     weekly: readQuests(studentId, "weekly", now),
+    monthly: readQuests(studentId, "monthly", now),
     dailyLabel: questPeriodLabel("daily", now),
     weeklyLabel: questPeriodLabel("weekly", now),
+    monthlyLabel: questPeriodLabel("monthly", now),
   };
 }
 
 export function countClaimableQuests(studentId: string, now: Date = new Date()): number {
   const board = getArenaQuestBoard(studentId, now);
-  return [...board.daily, ...board.weekly].filter((quest) => quest.claimable).length;
+  return [...board.daily, ...board.weekly, ...board.monthly].filter((quest) => quest.claimable)
+    .length;
 }
 
 export interface ClaimQuestResult {

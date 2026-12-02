@@ -101,6 +101,23 @@ export function ArenaQuestBoardView({ board }: { board: ArenaQuestBoard }) {
         </ul>
       </section>
 
+      <section>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="font-display text-xl text-white">This month</h2>
+            <p className="mt-1 text-sm text-white/50">
+              {board.monthlyLabel} · three long goals, resetting on the first.
+            </p>
+          </div>
+        </div>
+
+        <ul className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {board.monthly.map((quest) => (
+            <QuestCard key={quest.id} quest={quest} />
+          ))}
+        </ul>
+      </section>
+
       <p className="text-xs leading-relaxed text-white/30">
         Dailies are drawn from a fixed pool of twelve, so a given date always offers the same
         three. Nothing here expires, nothing counts down and nothing turns red — a quest you
