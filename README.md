@@ -21,12 +21,13 @@ npm run dev          # http://localhost:3000
 Production:
 
 ```bash
-SESSION_SECRET="$(openssl rand -base64 48)" npm run build
-SESSION_SECRET="<same value>" npm start
+npm run build
+SESSION_SECRET="$(openssl rand -base64 48)" npm start
 ```
 
-`SESSION_SECRET` signs the desk cookie and is **required** in production — the process refuses to
-boot without it. Development falls back to a fixed local secret.
+`SESSION_SECRET` signs the desk cookie and is **required** when the production server starts —
+the process refuses to boot without it. It is not needed for `next build`. Development falls back
+to a fixed local secret.
 
 Environment variables:
 
@@ -67,28 +68,30 @@ the UI.
 
 ### XP
 
-| Action | XP |
+| Action | Reward |
 | --- | --- |
 | Topic moved to Done | 10 |
 | Topic moved to Done from Revision | 15 |
 | Whole sheet finished | 50 |
 | Focus minute | 1 (session capped at 240 minutes) |
-| First study action of the day | 5 |
+| First study action of the day (focus session or topic move) | 5 |
 | Daily quest | 20 |
 | Weekly quest | 75 |
 | Monthly quest | 200 |
 | Boss defeated | 50 |
 | Duel won | 30 |
 | Weekly raid | 40 |
-| Streak milestones (7/14/30/60/100 days) | 25/50/100/150/750 |
+| Streak milestones (7/14/30/60/100 days) | 25/50/150/300/750 XP, plus 30/80/200/400/800 stars |
 
-Topics and sheets pay once each, even if they are moved back and forth.
+Topics, sheets and streak milestones pay once each. A topic can be moved back and forth without
+paying its XP twice.
 
 ### Multipliers
 
 - **Streak:** ×1.0, ×1.1 from 7 days, ×1.2 from 30 days. Applies to every XP grant.
 - **Combo:** ×1.0, ×1.1 from 2 days, ×1.2 from 3, ×1.3 from 5, ×1.5 from 7. The combo advances
-  only when a **daily** quest is claimed, and a missed day resets it to one.
+  only when a **daily** quest is claimed, and a missed day resets it to one. Until that next daily
+  claim, a lapsed combo is worth ×1.0 and is hidden.
 - The combo multiplies **quest claim XP only** (daily, weekly and monthly claims). It does not
   touch focus, topic, sheet, boss, duel or raid XP.
 - Streak and combo stack, capped at **×2.0**, with normal rounding.
@@ -113,8 +116,10 @@ Quest cards warn before a claim that would be clipped and say how much will be b
 
 ### Other systems
 
-- **Bosses:** one per sheet. HP is 100 per unfinished topic; finishing all topics defeats it once.
-- **Badges:** eight tracks, three tiers each.
+- **Bosses:** one per sheet. HP is 100 per topic, and each finished topic takes 100 off; finishing
+  all topics defeats it once.
+- **Badges:** eight visible tracks with three tiers each, plus three hidden ones that reveal
+  themselves when earned.
 - **Daily reward:** seven-day cycle, one claim per day.
 - **Duels:** seven-day XP race inside a group, settled lazily when the window closes; a tie pays
   nobody.
@@ -122,8 +127,8 @@ Quest cards warn before a claim that would be clipped and say how much will be b
 - **Prestige:** at level 50, spend 5 stars to reset XP and keep the badge (max 5). Undo is open for
   seven days and restores the exact XP plus anything earned since.
 - **Raids:** one per group per ISO week. The goal is **5 finished topics per current member** and is
-  re-priced when someone joins. Each member who finished at least one topic can claim 40 XP and
-  20 stars once.
+  recalculated whenever the group's membership changes. Each member who finished at least one topic
+  can claim 40 XP and 20 stars once.
 
 ### Hiding the game
 

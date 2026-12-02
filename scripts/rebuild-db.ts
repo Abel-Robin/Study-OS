@@ -10,12 +10,7 @@
 import Database from "better-sqlite3";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import {
-  applyAdditiveColumns,
-  ensureAchievementUniqueness,
-  INDEXES,
-  SCHEMA,
-} from "../lib/schema.ts";
+import { applySchema } from "../lib/schema.ts";
 
 const databasePath =
   process.env.STUDY_OS_DB ?? path.join(process.cwd(), "data", "study-os.db");
@@ -27,13 +22,7 @@ const db = new Database(databasePath);
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
 
-const run = db.transaction(() => {
-  db.exec(SCHEMA);
-  applyAdditiveColumns(db);
-  ensureAchievementUniqueness(db);
-  db.exec(INDEXES);
-});
-run();
+db.transaction(() => applySchema(db))();
 
 const tables = db
   .prepare("SELECT COUNT(*) AS total FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")

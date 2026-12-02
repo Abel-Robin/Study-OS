@@ -3,6 +3,7 @@ import "server-only";
 import {
   advanceCombo,
   DAILY_XP_CAP,
+  effectiveComboDays,
   grantStarsEntry,
   grantXP,
   releaseBankedXp,
@@ -356,8 +357,15 @@ export function getArenaQuestBoard(
   if (options.release !== false) releaseBankedXp(studentId, now);
 
   const student = db
-    .prepare("SELECT streak, combo_days FROM students WHERE id = ?")
-    .get(studentId) as { streak: number; combo_days: number } | undefined;
+    .prepare("SELECT streak, combo_days, combo_last_date FROM students WHERE id = ?")
+    .get(studentId) as
+    | { streak: number; combo_days: number; combo_last_date: string | null }
+    | undefined;
+  const comboDays = effectiveComboDays(
+    student?.combo_days ?? 0,
+    student?.combo_last_date ?? null,
+    now,
+  );
 
   return {
     daily: readQuests(studentId, "daily", now),
@@ -367,7 +375,7 @@ export function getArenaQuestBoard(
     weeklyLabel: questPeriodLabel("weekly", now),
     monthlyLabel: questPeriodLabel("monthly", now),
     remainingXp: Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now)),
-    multiplier: xpMultiplier(student?.streak ?? 0, student?.combo_days ?? 0),
+    multiplier: xpMultiplier(student?.streak ?? 0, comboDays),
   };
 }
 

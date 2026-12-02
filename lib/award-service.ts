@@ -84,6 +84,22 @@ export function comboMultiplier(days: number): number {
   return COMBO_TIERS.find((tier) => days >= tier.days)?.multiplier ?? 1;
 }
 
+/**
+ * A combo only exists while it is alive: claimed today or yesterday. Older
+ * counts are stale and are worth nothing until a daily claim restarts them.
+ */
+export function effectiveComboDays(
+  days: number,
+  lastDate: string | null,
+  now: Date = new Date(),
+): number {
+  if (!lastDate) return 0;
+
+  const today = toDateKey(startOfDay(now));
+  const yesterday = toDateKey(addDays(startOfDay(now), -1));
+  return lastDate === today || lastDate === yesterday ? Math.max(0, days) : 0;
+}
+
 /** Streak and combo stack, but never past the shared cap. */
 export function xpMultiplier(streak: number, comboDays: number): number {
   const combined = streakMultiplier(streak) * comboMultiplier(comboDays);
@@ -355,8 +371,10 @@ export function grantXP(
     releaseBankedXp(studentId, now);
 
     const student = db
-      .prepare("SELECT xp, streak, combo_days FROM students WHERE id = ?")
-      .get(studentId) as { xp: number; streak: number; combo_days: number } | undefined;
+      .prepare("SELECT xp, streak, combo_days, combo_last_date FROM students WHERE id = ?")
+      .get(studentId) as
+      | { xp: number; streak: number; combo_days: number; combo_last_date: string | null }
+      | undefined;
 
     if (!student) {
       return {
@@ -374,7 +392,10 @@ export function grantXP(
     // Only quest claims read the combo; every other grant takes the streak
     // multiplier alone.
     const multiplier = options.combo
-      ? xpMultiplier(student.streak, student.combo_days)
+      ? xpMultiplier(
+          student.streak,
+          effectiveComboDays(student.combo_days, student.combo_last_date, now),
+        )
       : streakMultiplier(student.streak);
     const scaled = Math.round(Math.max(0, baseAmount) * multiplier);
     const remaining = Math.max(0, DAILY_XP_CAP - xpEarnedToday(studentId, now));

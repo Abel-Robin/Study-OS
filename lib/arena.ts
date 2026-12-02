@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import {
   comboMultiplier,
   DAILY_XP_CAP,
+  effectiveComboDays,
   grantStars,
   levelProgress,
   releaseBankedXp,
@@ -160,7 +161,7 @@ export function getArenaOverview(studentId: string, now: Date = new Date()): Are
 
   const student = db
     .prepare(
-      "SELECT xp, streak, longest_streak, stars_balance, prestige_count, combo_days FROM students WHERE id = ?",
+      "SELECT xp, streak, longest_streak, stars_balance, prestige_count, combo_days, combo_last_date FROM students WHERE id = ?",
     )
     .get(studentId) as
     | {
@@ -170,6 +171,7 @@ export function getArenaOverview(studentId: string, now: Date = new Date()): Are
         stars_balance: number;
         prestige_count: number;
         combo_days: number;
+        combo_last_date: string | null;
       }
     | undefined;
 
@@ -226,6 +228,8 @@ export function getArenaOverview(studentId: string, now: Date = new Date()): Are
     )
     .all(studentId) as ArenaSheet[];
 
+  const comboDays = effectiveComboDays(student.combo_days, student.combo_last_date, now);
+
   return {
     progress: levelProgress(student.xp),
     prestige: student.prestige_count,
@@ -233,8 +237,8 @@ export function getArenaOverview(studentId: string, now: Date = new Date()): Are
     longestStreak: student.longest_streak,
     stars: student.stars_balance,
     multiplier: streakMultiplier(student.streak),
-    comboDays: student.combo_days,
-    comboMultiplier: comboMultiplier(student.combo_days),
+    comboDays,
+    comboMultiplier: comboMultiplier(comboDays),
     todayXp: xpEarnedToday(studentId, now),
     dailyCap: DAILY_XP_CAP,
     focus: { minutes: todayFocus.minutes, sessions: todayFocus.sessions },

@@ -110,15 +110,22 @@ function contributionsFor(
   }));
 }
 
+function raidSnapshot(groupId: string, raid: RaidRow, studentId: string, now: Date) {
+  const contributions = contributionsFor(groupId, raid.id, studentId, now);
+  return {
+    contributions,
+    progress: contributions.reduce((sum, row) => sum + row.topics, 0),
+    mine: contributions.find((row) => row.isSelf),
+  };
+}
+
 export function getGroupRaid(
   groupId: string,
   studentId: string,
   now: Date = new Date(),
 ): RaidView {
   const raid = ensureRaid(groupId, now);
-  const contributions = contributionsFor(groupId, raid.id, studentId, now);
-  const progress = contributions.reduce((sum, row) => sum + row.topics, 0);
-  const mine = contributions.find((row) => row.isSelf);
+  const { contributions, progress, mine } = raidSnapshot(groupId, raid, studentId, now);
 
   return {
     target: raid.target,
@@ -155,11 +162,9 @@ export function claimRaidReward(
   if (!member) return refused("You are not in that group.");
 
   const raid = ensureRaid(groupId, now);
-  const contributions = contributionsFor(groupId, raid.id, studentId, now);
-  const total = contributions.reduce((sum, row) => sum + row.topics, 0);
-  const mine = contributions.find((row) => row.isSelf);
+  const { progress, mine } = raidSnapshot(groupId, raid, studentId, now);
 
-  if (total < raid.target) return refused("The raid is not finished yet.");
+  if (progress < raid.target) return refused("The raid is not finished yet.");
   if (!mine || mine.topics === 0) return refused("Finish a topic this week to share the reward.");
 
   const run = db.transaction((): RaidClaimResult => {

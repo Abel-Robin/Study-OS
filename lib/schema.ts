@@ -4,7 +4,7 @@ import type Database from "better-sqlite3";
  * The database definition, kept free of `server-only` so the rebuild command in
  * scripts/ can apply it without booting Next.
  */
-export const SCHEMA = `
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS students (
   id TEXT PRIMARY KEY,
   display_name TEXT NOT NULL,
@@ -242,7 +242,7 @@ CREATE TABLE IF NOT EXISTS xp_bank (
  * Columns added to pre-existing tables. Kept separate from SCHEMA so databases
  * created before the Arena layer pick them up without losing any rows.
  */
-export const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
+const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: string }[] = [
   { table: "students", column: "prestige_count", ddl: "INTEGER NOT NULL DEFAULT 0" },
   { table: "students", column: "combo_days", ddl: "INTEGER NOT NULL DEFAULT 0" },
   { table: "students", column: "combo_last_date", ddl: "TEXT" },
@@ -258,7 +258,7 @@ export const ADDITIVE_COLUMNS: readonly { table: string; column: string; ddl: st
   { table: "monthly_quests", column: "quest_key", ddl: "TEXT" },
 ];
 
-export const INDEXES = `
+const INDEXES = `
 CREATE INDEX IF NOT EXISTS idx_xp_events_student_time ON xp_events(student_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_xp_events_student_ref ON xp_events(student_id, ref_type, ref_id);
 CREATE INDEX IF NOT EXISTS idx_star_events_student_time ON star_events(student_id, created_at);
@@ -270,7 +270,7 @@ CREATE INDEX IF NOT EXISTS idx_xp_bank_student_due ON xp_bank(student_id, availa
 CREATE INDEX IF NOT EXISTS idx_prestige_events_student ON prestige_events(student_id, created_at);
 `;
 
-export function applyAdditiveColumns(connection: Database.Database): void {
+function applyAdditiveColumns(connection: Database.Database): void {
   for (const { table, column, ddl } of ADDITIVE_COLUMNS) {
     const columns = connection.prepare(`PRAGMA table_info(${table})`).all() as {
       name: string;
@@ -285,7 +285,7 @@ export function applyAdditiveColumns(connection: Database.Database): void {
  * duplicate from a double page load, so dedupe before the unique index goes
  * on; after that the database itself refuses the second insert.
  */
-export function ensureAchievementUniqueness(connection: Database.Database): void {
+function ensureAchievementUniqueness(connection: Database.Database): void {
   const existing = connection
     .prepare(
       "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_achievements_student_badge'",
@@ -301,4 +301,12 @@ export function ensureAchievementUniqueness(connection: Database.Database): void
   connection.exec(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_achievements_student_badge ON achievements(student_id, badge_key)",
   );
+}
+
+/** Brings a connection up to the current schema without touching its rows. */
+export function applySchema(connection: Database.Database): void {
+  connection.exec(SCHEMA);
+  applyAdditiveColumns(connection);
+  ensureAchievementUniqueness(connection);
+  connection.exec(INDEXES);
 }
