@@ -11,7 +11,7 @@ import {
   xpEarnedToday,
   type LevelProgress,
 } from "./award-service";
-import { runSql, runSqlOne, runSqlExec } from "./db";
+import { runSql, runSqlOne, runSqlExec, withTransaction } from "./db";
 import { addDays, startOfDay, toDateKey, toDateTime } from "./quests";
 
 /** The seven day reward cycle: 5, 5, 10, 10, 15, 15, 30 stars. */
@@ -83,7 +83,8 @@ export interface DailyClaimResult {
 
 /**
  * Claims today's reward once. The unique (student_id, claim_date) index makes
- * a repeated click a no-op, so stars can never be paid twice in a day.
+ * a repeated click a no-op, so stars can never be paid twice in a day, and the
+ * claim row and the stars it buys commit together.
  */
 export async function claimDailyReward(
   studentId: string,
@@ -92,26 +93,28 @@ export async function claimDailyReward(
   const view = await getDailyReward(studentId, now);
   if (!view.claimable) return null;
 
-  const inserted = await runSql(
-    `INSERT INTO daily_claims
-       (id, student_id, claim_date, cycle_day, stars, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (student_id, claim_date) DO NOTHING
-     RETURNING id`,
-    [
-      randomUUID(),
-      studentId,
-      toDateKey(startOfDay(now)),
-      view.cycleDay,
-      view.stars,
-      toDateTime(now),
-    ],
-  );
+  return await withTransaction(async () => {
+    const inserted = await runSql(
+      `INSERT INTO daily_claims
+         (id, student_id, claim_date, cycle_day, stars, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (student_id, claim_date) DO NOTHING
+       RETURNING id`,
+      [
+        randomUUID(),
+        studentId,
+        toDateKey(startOfDay(now)),
+        view.cycleDay,
+        view.stars,
+        toDateTime(now),
+      ],
+    );
 
-  if (inserted.length === 0) return null;
+    if (inserted.length === 0) return null;
 
-  await grantStars(studentId, view.stars);
-  return { stars: view.stars, cycleDay: view.cycleDay };
+    await grantStars(studentId, view.stars);
+    return { stars: view.stars, cycleDay: view.cycleDay };
+  });
 }
 
 export interface ActivityDay {

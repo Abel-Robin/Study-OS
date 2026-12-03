@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { grantStarsEntry, grantXP } from "./award-service";
-import { runSql, runSqlOne, runSqlExec } from "./db";
+import { runSql, runSqlOne, runSqlExec, withTransaction } from "./db";
 import { BOSS_REVIVAL } from "./gamification";
 import { getCurrentSeason } from "./seasons";
 import { startOfDay, toDateTime } from "./quests";
@@ -123,12 +123,16 @@ export async function syncBosses(studentId: string, now: Date = new Date(), shee
 
       if (allDone) {
         if (!row.defeated_at) {
-          const claim = await runSql(
-            "UPDATE bosses SET defeated_at = ?, state = 'defeated' WHERE id = ? AND defeated_at IS NULL RETURNING id",
-            [toDateTime(now), bossId],
-          );
+          // The defeat, its trophy and its payout commit together, so a boss is
+          // never marked dead without paying the XP and stars it promises.
+          await withTransaction(async () => {
+            const claim = await runSql(
+              "UPDATE bosses SET defeated_at = ?, state = 'defeated' WHERE id = ? AND defeated_at IS NULL RETURNING id",
+              [toDateTime(now), bossId],
+            );
 
-          if (claim.length > 0) {
+            if (claim.length === 0) return;
+
             const trophy = await runSql(
               `INSERT INTO inventory (id, student_id, item_key, acquired_at)
                VALUES (?, ?, ?, ?)
@@ -141,7 +145,7 @@ export async function syncBosses(studentId: string, now: Date = new Date(), shee
               await grantXP(studentId, BOSS_XP_REWARD, "boss_defeat", now);
               await grantStarsEntry(studentId, BOSS_STAR_REWARD, "boss_defeat", "boss", bossId, now);
             }
-          }
+          });
         } else {
           // Revived boss has reached zero again.
           if (state === "revived") {
@@ -156,18 +160,22 @@ export async function syncBosses(studentId: string, now: Date = new Date(), shee
 
             if (paidThisSeason < BOSS_REVIVAL.paidPerSeason) {
               const refId = `${bossId}:${revivalCount}`;
-              const seen = await runSqlOne<{ seen: number }>(
-                "SELECT 1 AS seen FROM xp_events WHERE student_id = ? AND reason = 'boss_revived' AND ref_id = ? LIMIT 1",
-                [studentId, refId],
-              );
-              if (!seen) {
+              // The ledger check, the payout and the season counter move as one,
+              // so a failure cannot pay the same revival twice or lose a paid one.
+              await withTransaction(async () => {
+                const seen = await runSqlOne<{ seen: number }>(
+                  "SELECT 1 AS seen FROM xp_events WHERE student_id = ? AND reason = 'boss_revived' AND ref_id = ? LIMIT 1",
+                  [studentId, refId],
+                );
+                if (seen) return;
+
                 await grantXP(studentId, BOSS_REVIVAL.rewardXp, "boss_revived", now, {
                   refType: "boss",
                   refId,
                 });
                 await grantStarsEntry(studentId, BOSS_REVIVAL.rewardStars, "boss_revived", "boss", bossId, now);
                 await runSqlExec("UPDATE bosses SET revivals_paid_this_season = revivals_paid_this_season + 1 WHERE id = ?", [bossId]);
-              }
+              });
             }
 
             await runSqlExec("UPDATE bosses SET state = 'defeated', defeated_at = COALESCE(defeated_at, ?) WHERE id = ?", [toDateTime(now), bossId]);
