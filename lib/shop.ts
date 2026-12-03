@@ -146,6 +146,13 @@ export interface ShopState {
   freezes: number;
   items: ShopItemView[];
   equipped: EquippedView;
+  /** Free-form overrides from Settings; they win over the equipped shop item. */
+  custom: {
+    title: string | null;
+    glyph: string | null;
+    accent: string | null;
+    bannerAccent: string | null;
+  };
 }
 
 const EQUIPPED_COLUMNS: Record<ShopCategory, keyof EquippedView> = {
@@ -157,10 +164,28 @@ const EQUIPPED_COLUMNS: Record<ShopCategory, keyof EquippedView> = {
 };
 
 export async function getShopState(studentId: string): Promise<ShopState | null> {
-  const student = (await runSqlOne<{ stars_balance: number; streak_freezes: number }>(
-    "SELECT stars_balance, streak_freezes FROM students WHERE id = ?",
+  const student = (await runSqlOne<{
+    stars_balance: number;
+    streak_freezes: number;
+    profile_title: string | null;
+    avatar_glyph: string | null;
+    avatar_accent: string | null;
+    banner_accent: string | null;
+  }>(
+    `SELECT stars_balance, streak_freezes, profile_title, avatar_glyph,
+            avatar_accent, banner_accent
+       FROM students WHERE id = ?`,
     [studentId],
-  )) as { stars_balance: number; streak_freezes: number } | undefined;
+  )) as
+    | {
+        stars_balance: number;
+        streak_freezes: number;
+        profile_title: string | null;
+        avatar_glyph: string | null;
+        avatar_accent: string | null;
+        banner_accent: string | null;
+      }
+    | undefined;
 
   if (!student) return null;
 
@@ -201,6 +226,12 @@ export async function getShopState(studentId: string): Promise<ShopState | null>
     stars: student.stars_balance,
     freezes: student.streak_freezes,
     equipped,
+    custom: {
+      title: student.profile_title,
+      glyph: student.avatar_glyph,
+      accent: student.avatar_accent,
+      bannerAccent: student.banner_accent,
+    },
     items: SHOP_ITEMS.map((item) => {
       const isOwned = owned.has(item.key);
       return {

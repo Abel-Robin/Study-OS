@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import "./globals.css";
 import { AppNav } from "@/components/nav/app-nav";
+import { APPEARANCE_DEFAULTS, readAppearance, tabTitle } from "@/lib/appearance";
 import { CLAIMABLE_QUEST_COUNT_SQL } from "@/lib/arena";
 import { runSqlOne } from "@/lib/db";
 import { cachedRead } from "@/lib/read-cache";
@@ -9,10 +10,21 @@ import { startOfDay, toDateKey } from "@/lib/quests";
 import { readSessionCookie, studentIdFromSessionCookieValue } from "@/lib/session";
 import type { Student } from "@/lib/types";
 
-export const metadata: Metadata = {
-  title: "Study OS",
-  description: "A quiet exam-prep desk with sheets, focus sessions and quests.",
-};
+const DESCRIPTION = "A quiet exam-prep desk with sheets, focus sessions and quests.";
+
+const loadAppearance = (studentId: string) =>
+  cachedRead(`appearance:${studentId}`, 30_000, () => readAppearance(studentId));
+
+/** The tab title follows the student's own branding, defaulting to "Study OS". */
+export async function generateMetadata(): Promise<Metadata> {
+  const cookieStore = await headers();
+  const studentId = studentIdFromSessionCookieValue(
+    await readSessionCookie(cookieStore.get("cookie")),
+  );
+  const look = studentId ? await loadAppearance(studentId) : null;
+
+  return { title: tabTitle(look), description: DESCRIPTION };
+}
 
 /**
  * The student row and the nudge share one round trip, and the result is
@@ -57,12 +69,19 @@ export default async function RootLayout({
 
   const hideGame = shell.student?.hide_game === 1;
   const hasNudge = !hideGame && shell.hasNudge;
+  const brand = shell.student
+    ? {
+        mark: shell.student.brand_mark || APPEARANCE_DEFAULTS.brandMark,
+        name: shell.student.brand_name || APPEARANCE_DEFAULTS.brandName,
+        tagline: shell.student.brand_tagline ?? null,
+      }
+    : undefined;
 
   return (
     <html lang="en">
       <body className="min-h-screen">
         <div className="mx-auto flex min-h-screen w-full max-w-6xl">
-          <AppNav hideGame={hideGame} hasNudge={hasNudge} />
+          <AppNav hideGame={hideGame} hasNudge={hasNudge} brand={brand} />
           <div className="flex min-h-screen min-w-0 flex-1 flex-col px-4 pb-28 sm:px-6 md:pb-10">
             <main className="flex-1 py-6 md:py-8">{children}</main>
           </div>

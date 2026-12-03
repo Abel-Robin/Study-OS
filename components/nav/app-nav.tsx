@@ -32,12 +32,20 @@ function SidebarLink({ link }: { link: NavLink }) {
   );
 }
 
+export interface BrandBlock {
+  mark: string;
+  name: string;
+  tagline?: string | null;
+}
+
 export function AppNav({
   hasNudge = false,
   hideGame = false,
+  brand = { mark: "S", name: "Study OS" },
 }: {
   hasNudge?: boolean;
   hideGame?: boolean;
+  brand?: BrandBlock;
 }) {
   const pathname = usePathname();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -61,12 +69,19 @@ export function AppNav({
   return (
     <>
       <aside className="sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r border-white/10 px-3 py-6 md:flex">
-        <Link href="/" className="group flex items-center gap-3 px-2">
-          <span className="grid size-9 place-items-center rounded-xl bg-ember-400 font-black text-ink-950 shadow-[0_0_24px_rgba(255,180,87,0.35)]">
-            S
+        <Link href="/" className="group flex items-start gap-3 px-2">
+          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-ember-400 font-black text-ink-950 shadow-[0_0_24px_rgba(255,180,87,0.35)]">
+            {brand.mark}
           </span>
-          <span className="text-xs font-semibold uppercase tracking-[0.32em] text-white/70 transition group-hover:text-white">
-            Study OS
+          <span className="min-w-0">
+            <span className="block truncate text-xs font-semibold uppercase tracking-[0.32em] text-white/70 transition group-hover:text-white">
+              {brand.name}
+            </span>
+            {brand.tagline && (
+              <span className="mt-1 block text-[0.6rem] leading-snug text-white/35">
+                {brand.tagline}
+              </span>
+            )}
           </span>
         </Link>
 

@@ -95,7 +95,7 @@ export default async function ArenaHomePage() {
   return (
     <div className="space-y-5">
       <section className="rounded-3xl border border-white/10 bg-white/[0.04] p-5 sm:p-6">
-        {shop && look?.banner && (
+        {shop && (look?.banner || shop.custom.bannerAccent) && (
           <div className="mb-4">
             <PlayerBanner state={shop} />
           </div>
@@ -118,9 +118,9 @@ export default async function ArenaHomePage() {
             )}
             <div>
               <p className="text-lg font-semibold text-white">{student.display_name}</p>
-              {look?.title && (
+              {(shop?.custom.title ?? look?.title?.name) && (
                 <p className="mt-0.5 text-[0.65rem] uppercase tracking-[0.2em] text-ember-300">
-                  {look.title.name}
+                  {shop?.custom.title ?? look?.title?.name}
                 </p>
               )}
               <p className="mt-0.5 text-sm text-white/50">

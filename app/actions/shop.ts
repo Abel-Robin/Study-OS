@@ -24,7 +24,7 @@ export async function buyShopItemAction(formData: FormData): Promise<void> {
   const key = String(formData.get("itemKey") ?? "");
   if (!key) return;
 
-  buyShopItem(student.id, key);
+  await buyShopItem(student.id, key);
   refresh();
 }
 
@@ -35,7 +35,7 @@ export async function equipShopItemAction(formData: FormData): Promise<void> {
   const key = String(formData.get("itemKey") ?? "");
   if (!key) return;
 
-  equipShopItem(student.id, key);
+  await equipShopItem(student.id, key);
   refresh();
 }
 
@@ -43,6 +43,6 @@ export async function buyStreakFreezeAction(): Promise<void> {
   const student = await currentStudent();
   if (!student || student.hide_game === 1) return;
 
-  buyStreakFreeze(student.id);
+  await buyStreakFreeze(student.id);
   refresh();
 }

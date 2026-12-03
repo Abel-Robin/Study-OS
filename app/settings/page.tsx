@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { saveAppearanceAction } from "@/app/actions/appearance";
 import { setHideGameAction } from "@/app/actions/settings";
 import { getStudent, readSessionCookie } from "@/lib/session";
 import { DataCard } from "@/components/settings/data-card";
@@ -54,6 +55,124 @@ export default async function SettingsPage({
             className="rounded-xl bg-ember-400 px-4 py-2 text-sm font-semibold text-ink-950 transition hover:bg-ember-300"
           >
             Save
+          </button>
+        </form>
+      </section>
+
+      <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5">
+        <h2 className="font-display text-xl text-white">Your logo, banner and title</h2>
+        <p className="mt-1 text-xs leading-relaxed text-white/45">
+          The mark and name in the sidebar, the line under it and the browser tab title. The
+          profile fields show on your Arena card and beat any shop item you have equipped. Leave a
+          field empty to go back to the default.
+        </p>
+
+        <form action={saveAppearanceAction} className="mt-4 space-y-5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-xs text-white/50">
+              Logo mark
+              <input
+                name="brandMark"
+                maxLength={3}
+                autoComplete="off"
+                defaultValue={student.brand_mark ?? ""}
+                placeholder="S"
+                className="mt-1.5 w-full rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-sm text-white outline-none transition focus:border-ember-400/60"
+              />
+            </label>
+            <label className="text-xs text-white/50">
+              Name
+              <input
+                name="brandName"
+                maxLength={40}
+                autoComplete="off"
+                defaultValue={student.brand_name ?? ""}
+                placeholder="Study OS"
+                className="mt-1.5 w-full rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-sm text-white outline-none transition focus:border-ember-400/60"
+              />
+            </label>
+            <label className="text-xs text-white/50">
+              Banner line
+              <input
+                name="brandTagline"
+                maxLength={80}
+                autoComplete="off"
+                defaultValue={student.brand_tagline ?? ""}
+                placeholder="A quiet exam-prep desk"
+                className="mt-1.5 w-full rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-sm text-white outline-none transition focus:border-ember-400/60"
+              />
+            </label>
+            <label className="text-xs text-white/50">
+              Browser tab title
+              <input
+                name="brandTitle"
+                maxLength={60}
+                autoComplete="off"
+                defaultValue={student.brand_title ?? ""}
+                placeholder="Falls back to the name"
+                className="mt-1.5 w-full rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-sm text-white outline-none transition focus:border-ember-400/60"
+              />
+            </label>
+          </div>
+
+          <div className="border-t border-white/10 pt-4">
+            <h3 className="text-sm font-semibold text-white">Arena profile</h3>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className="text-xs text-white/50">
+                Title under your name
+                <input
+                  name="profileTitle"
+                  maxLength={40}
+                  autoComplete="off"
+                  defaultValue={student.profile_title ?? ""}
+                  placeholder="Equipped shop title"
+                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-sm text-white outline-none transition focus:border-ember-400/60"
+                />
+              </label>
+              <label className="text-xs text-white/50">
+                Avatar glyph
+                <input
+                  name="avatarGlyph"
+                  maxLength={4}
+                  autoComplete="off"
+                  defaultValue={student.avatar_glyph ?? ""}
+                  placeholder="First letter of your name"
+                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-sm text-white outline-none transition focus:border-ember-400/60"
+                />
+              </label>
+              <label className="text-xs text-white/50">
+                Avatar colour
+                <input
+                  name="avatarAccent"
+                  pattern="#[0-9a-fA-F]{6}"
+                  maxLength={7}
+                  autoComplete="off"
+                  defaultValue={student.avatar_accent ?? ""}
+                  placeholder="#ffd9a3"
+                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-sm text-white outline-none transition focus:border-ember-400/60"
+                />
+              </label>
+              <label className="text-xs text-white/50">
+                Banner colour
+                <input
+                  name="bannerAccent"
+                  pattern="#[0-9a-fA-F]{6}"
+                  maxLength={7}
+                  autoComplete="off"
+                  defaultValue={student.banner_accent ?? ""}
+                  placeholder="#ffb457"
+                  className="mt-1.5 w-full rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-sm text-white outline-none transition focus:border-ember-400/60"
+                />
+              </label>
+            </div>
+            <p className="mt-2 text-[0.65rem] text-white/35">Colours take the form #rrggbb.</p>
+          </div>
+
+          <button
+            type="submit"
+            className="rounded-xl bg-ember-400 px-4 py-2 text-sm font-semibold text-ink-950 transition hover:bg-ember-300"
+          >
+            Save appearance
           </button>
         </form>
       </section>

@@ -21,6 +21,15 @@ export interface Student {
   combo_days: number;
   combo_last_date: string | null;
   last_exported_at: string | null;
+  /** Editable appearance; null means the built-in default. */
+  brand_mark?: string | null;
+  brand_name?: string | null;
+  brand_tagline?: string | null;
+  brand_title?: string | null;
+  profile_title?: string | null;
+  avatar_glyph?: string | null;
+  avatar_accent?: string | null;
+  banner_accent?: string | null;
 }
 
 export interface QuestView {
