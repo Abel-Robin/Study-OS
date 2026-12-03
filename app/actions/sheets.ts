@@ -18,30 +18,6 @@ const TOPIC_STATUSES: readonly TopicStatus[] = [
   "done",
 ];
 
-async function countTopics(sheetId: string): Promise<{ total: number; pending: number }> {
-  const rows = (await runSql<{ total: number; pending: number }>(
-    `SELECT COUNT(*) AS total,
-            COALESCE(SUM(CASE WHEN status <> 'done' THEN 1 ELSE 0 END), 0) AS pending
-       FROM topics
-      WHERE sheet_id = ?`,
-    [sheetId],
-  )) as { total: number; pending: number }[];
-  return rows[0] ?? { total: 0, pending: 0 };
-}
-
-/** A topic or sheet pays its XP once, even if it is moved back and forth. */
-async function alreadyAwarded(studentId: string, refType: string, refId: string): Promise<boolean> {
-  const rows = (await runSql<{ seen: number }>(
-    `SELECT 1 AS seen FROM xp_events WHERE student_id = ? AND ref_type = ? AND ref_id = ?
-     UNION ALL
-     SELECT 1 AS seen FROM xp_bank WHERE student_id = ? AND ref_type = ? AND ref_id = ?
-     LIMIT 1`,
-    [studentId, refType, refId, studentId, refType, refId],
-  )) as { seen: number }[];
-
-  return Boolean(rows[0]);
-}
-
 async function currentStudent() {
   const cookieStore = await headers();
   return getStudent(await readSessionCookie(cookieStore.get("cookie")));
@@ -105,17 +81,32 @@ export async function updateTopicStatusAction(formData: FormData): Promise<void>
 
   const now = new Date();
 
-  const topic = (await runSqlOne<{ status: TopicStatus; sheet_id: string }>(
-    `SELECT t.status AS status, t.sheet_id AS sheet_id
+  // The topic, its sheet's progress and whether this topic already paid all
+  // come back together, so the action does not spend three reads on them.
+  const topic = (await runSqlOne<{
+    status: TopicStatus;
+    sheet_id: string;
+    total: number;
+    pending: number;
+    topic_awarded: boolean;
+  }>(
+    `SELECT t.status, t.sheet_id,
+            (SELECT COUNT(*)::int FROM topics x WHERE x.sheet_id = t.sheet_id) AS total,
+            (SELECT COUNT(*)::int FROM topics x WHERE x.sheet_id = t.sheet_id AND x.status <> 'done') AS pending,
+            (EXISTS (SELECT 1 FROM xp_events e
+                      WHERE e.student_id = ? AND e.ref_type = 'topic' AND e.ref_id = t.id)
+             OR EXISTS (SELECT 1 FROM xp_bank b
+                      WHERE b.student_id = ? AND b.ref_type = 'topic' AND b.ref_id = t.id)) AS topic_awarded
        FROM topics t
        JOIN sheets s ON s.id = t.sheet_id
       WHERE t.id = ? AND s.student_id = ?`,
-    [topicId, student.id],
-  )) as { status: TopicStatus; sheet_id: string } | undefined;
+    [student.id, student.id, topicId, student.id],
+  )) as
+    | { status: TopicStatus; sheet_id: string; total: number; pending: number; topic_awarded: boolean }
+    | undefined;
   if (!topic) return;
 
-  const before = await countTopics(topic.sheet_id);
-  const wasComplete = before.total > 0 && before.pending === 0;
+  const wasComplete = topic.total > 0 && topic.pending === 0;
 
   const updated = await runSql(
     `UPDATE topics
@@ -130,7 +121,7 @@ export async function updateTopicStatusAction(formData: FormData): Promise<void>
   if (
     status === "done" &&
     topic.status !== "done" &&
-    !(await alreadyAwarded(student.id, "topic", topicId))
+    !topic.topic_awarded
   ) {
     const revision = topic.status === "needs_revision";
     const grant = await grantXP(
@@ -138,23 +129,31 @@ export async function updateTopicStatusAction(formData: FormData): Promise<void>
       revision ? 15 : 10,
       revision ? "topic_revision_done" : "topic_done",
       now,
-      { refType: "topic", refId: topicId },
+      // Badges are opened once at the end of the action instead of inside
+      // every grant, which saves a full badge scan per payout.
+      { refType: "topic", refId: topicId, badges: false },
     );
     await grantXpStars(student.id, grant.granted, now);
   }
 
   await grantFirstAction(student.id, now);
 
-  const after = await countTopics(topic.sheet_id);
-  const nowComplete = after.total > 0 && after.pending === 0;
-  if (
-    !wasComplete &&
-    nowComplete &&
-    !(await alreadyAwarded(student.id, "sheet", topic.sheet_id))
-  ) {
+  const after = (await runSqlOne<{ total: number; pending: number; sheet_awarded: boolean }>(
+    `SELECT (SELECT COUNT(*)::int FROM topics WHERE sheet_id = ?) AS total,
+            (SELECT COUNT(*)::int FROM topics WHERE sheet_id = ? AND status <> 'done') AS pending,
+            (EXISTS (SELECT 1 FROM xp_events e
+                      WHERE e.student_id = ? AND e.ref_type = 'sheet' AND e.ref_id = ?)
+             OR EXISTS (SELECT 1 FROM xp_bank b
+                      WHERE b.student_id = ? AND b.ref_type = 'sheet' AND b.ref_id = ?)) AS sheet_awarded`,
+    [topic.sheet_id, topic.sheet_id, student.id, topic.sheet_id, student.id, topic.sheet_id],
+  )) as { total: number; pending: number; sheet_awarded: boolean } | undefined;
+
+  const nowComplete = (after?.total ?? 0) > 0 && after?.pending === 0;
+  if (!wasComplete && nowComplete && !after?.sheet_awarded) {
     const grant = await grantXP(student.id, 50, "sheet_complete", now, {
       refType: "sheet",
       refId: topic.sheet_id,
+      badges: false,
     });
     await grantXpStars(student.id, grant.granted, now);
   }

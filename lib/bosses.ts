@@ -89,32 +89,33 @@ function daysUntil(examDate: string | null, now: Date): number | null {
 
 export async function syncBosses(studentId: string, now: Date = new Date(), sheetId?: string): Promise<void> {
   const rows = (await sheetBossRows(studentId)).filter((row) => !sheetId || row.sheet_id === sheetId);
-  const seasonKey = String((await getCurrentSeason(now)).number);
+
+  // The season number is only needed when a revived boss is paid, so it is
+  // fetched on first use instead of on every status change.
+  let seasonKey: string | null = null;
+  const currentSeasonKey = async (): Promise<string> => {
+    seasonKey ??= String((await getCurrentSeason(now)).number);
+    return seasonKey;
+  };
 
     await Promise.all(
       rows.map(async (row) => {
       if (row.total === 0) return;
 
       const maxHp = 100 * row.total;
-      let bossId = row.boss_id;
 
-      if (!bossId) {
-        await runSqlExec(
-          `INSERT INTO bosses
-             (id, sheet_id, student_id, name, max_hp, defeated_at, created_at, revival_count, revivals_paid_this_season, state)
-           VALUES (?, ?, ?, ?, ?, NULL, ?, 0, 0, 'active')
-           ON CONFLICT (sheet_id) DO NOTHING`,
-          [randomUUID(), row.sheet_id, studentId, bossNameForSheet(row.sheet_id), maxHp, toDateTime(now)],
-        );
-        const created = (await runSqlOne<{ id: string }>(
-          "SELECT id FROM bosses WHERE sheet_id = ?",
-          [row.sheet_id],
-        )) as { id: string } | undefined;
-        bossId = created?.id ?? null;
-        if (!bossId) return;
-      } else if (row.max_hp !== maxHp) {
-        await runSqlExec("UPDATE bosses SET max_hp = ? WHERE id = ?", [maxHp, bossId]);
-      }
+      // One upsert keeps the row, its hp and its id in a single round trip; it
+      // used to be an insert, a select and sometimes an update.
+      const boss = (await runSqlOne<{ id: string }>(
+        `INSERT INTO bosses
+           (id, sheet_id, student_id, name, max_hp, defeated_at, created_at, revival_count, revivals_paid_this_season, state)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, 0, 0, 'active')
+         ON CONFLICT (sheet_id) DO UPDATE SET max_hp = EXCLUDED.max_hp
+         RETURNING id`,
+        [randomUUID(), row.sheet_id, studentId, bossNameForSheet(row.sheet_id), maxHp, toDateTime(now)],
+      )) as { id: string } | undefined;
+      const bossId = boss?.id;
+      if (!bossId) return;
 
       const allDone = row.done >= row.total;
       const revivalCount = row.revival_count ?? 0;
@@ -150,10 +151,10 @@ export async function syncBosses(studentId: string, now: Date = new Date(), shee
           // Revived boss has reached zero again.
           if (state === "revived") {
             let paidThisSeason = revivalsPaid;
-            if (row.last_revival_season !== seasonKey) {
+            if (row.last_revival_season !== (await currentSeasonKey())) {
               paidThisSeason = 0;
               await runSqlExec("UPDATE bosses SET revivals_paid_this_season = 0, last_revival_season = ? WHERE id = ?", [
-                seasonKey,
+                await currentSeasonKey(),
                 bossId,
               ]);
             }
@@ -192,7 +193,7 @@ export async function syncBosses(studentId: string, now: Date = new Date(), shee
                   last_revived_at = ?,
                   last_revival_season = COALESCE(last_revival_season, ?)
             WHERE id = ?`,
-          [toDateTime(now), seasonKey, bossId],
+          [toDateTime(now), await currentSeasonKey(), bossId],
         );
       } else {
         await runSqlExec("UPDATE bosses SET state = CASE WHEN state = 'revived' THEN 'revived' ELSE 'active' END WHERE id = ?", [bossId]);

@@ -187,52 +187,35 @@ async function comebacks(studentId: string): Promise<number> {
   return count;
 }
 
-async function metricValue(studentId: string, metric: BadgeMetric): Promise<number> {
-  switch (metric) {
-    case "focusDays": {
-      const row = (await runSqlOne<{ total: number }>("SELECT COUNT(DISTINCT substr(started_at, 1, 10)) AS total FROM focus_sessions WHERE student_id = ?", [studentId])) as { total: number };
-      return row.total;
-    }
-    case "topicsDone": {
-      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(*) AS total FROM topics t JOIN sheets s ON s.id = t.sheet_id WHERE s.student_id = ? AND t.status = 'done'`, [studentId])) as { total: number };
-      return row.total;
-    }
-    case "minutes": {
-      const row = (await runSqlOne<{ total: number }>("SELECT COALESCE(SUM(minutes), 0) AS total FROM focus_sessions WHERE student_id = ?", [studentId])) as { total: number };
-      return row.total;
-    }
-    case "longestStreak": {
-      const row = (await runSqlOne<{ longest_streak: number }>("SELECT longest_streak FROM students WHERE id = ?", [studentId])) as { longest_streak: number } | undefined;
-      return row?.longest_streak ?? 0;
-    }
-    case "bossesDefeated": {
-      const row = (await runSqlOne<{ total: number }>("SELECT COUNT(*) AS total FROM bosses WHERE student_id = ? AND defeated_at IS NOT NULL", [studentId])) as { total: number };
-      return row.total;
-    }
-    case "sheetsCompleted": {
-      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(*) AS total FROM sheets s WHERE s.student_id = ? AND EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id) AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id AND t.status <> 'done')`, [studentId])) as { total: number };
-      return row.total;
-    }
-    case "sessions": {
-      const row = (await runSqlOne<{ total: number }>("SELECT COUNT(*) AS total FROM focus_sessions WHERE student_id = ?", [studentId])) as { total: number };
-      return row.total;
-    }
-    case "lifetimeStars": {
-      const row = (await runSqlOne<{ total: number }>("SELECT COALESCE(SUM(amount), 0) AS total FROM star_events WHERE student_id = ? AND amount > 0", [studentId])) as { total: number };
-      return row.total;
-    }
-    case "nightSessions": {
-      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(*) AS total FROM focus_sessions WHERE student_id = ? AND CAST(substr(started_at, 12, 2) AS INTEGER) >= 22`, [studentId])) as { total: number };
-      return row.total;
-    }
-    case "earlySessions": {
-      const row = (await runSqlOne<{ total: number }>(`SELECT COUNT(*) AS total FROM focus_sessions WHERE student_id = ? AND CAST(substr(started_at, 12, 2) AS INTEGER) < 7`, [studentId])) as { total: number };
-      return row.total;
-    }
-    case "comebacks":
-      return await comebacks(studentId);
-  }
-  return 0;
+/**
+ * Every badge metric in two statements (the day list for comebacks needs its
+ * own). Reading them one at a time cost eleven round trips per badge check.
+ */
+async function readBadgeMetrics(studentId: string): Promise<Map<BadgeMetric, number>> {
+  const row = (await runSqlOne<Record<Exclude<BadgeMetric, "comebacks">, number>>(
+    `SELECT
+       (SELECT COUNT(DISTINCT substr(started_at, 1, 10))::int FROM focus_sessions WHERE student_id = ?) AS "focusDays",
+       (SELECT COUNT(*)::int FROM topics t JOIN sheets s ON s.id = t.sheet_id
+         WHERE s.student_id = ? AND t.status = 'done') AS "topicsDone",
+       (SELECT COALESCE(SUM(minutes), 0)::int FROM focus_sessions WHERE student_id = ?) AS "minutes",
+       (SELECT COALESCE(longest_streak, 0) FROM students WHERE id = ?) AS "longestStreak",
+       (SELECT COUNT(*)::int FROM bosses WHERE student_id = ? AND defeated_at IS NOT NULL) AS "bossesDefeated",
+       (SELECT COUNT(*)::int FROM sheets s WHERE s.student_id = ?
+         AND EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id)
+         AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id AND t.status <> 'done')) AS "sheetsCompleted",
+       (SELECT COUNT(*)::int FROM focus_sessions WHERE student_id = ?) AS "sessions",
+       (SELECT COALESCE(SUM(amount), 0)::int FROM star_events WHERE student_id = ? AND amount > 0) AS "lifetimeStars",
+       (SELECT COUNT(*)::int FROM focus_sessions WHERE student_id = ?
+         AND CAST(substr(started_at, 12, 2) AS INTEGER) >= 22) AS "nightSessions",
+       (SELECT COUNT(*)::int FROM focus_sessions WHERE student_id = ?
+         AND CAST(substr(started_at, 12, 2) AS INTEGER) < 7) AS "earlySessions"`,
+    Array(10).fill(studentId) as unknown[],
+  )) as Record<Exclude<BadgeMetric, "comebacks">, number> | undefined;
+
+  return new Map<BadgeMetric, number>([
+    ...Object.entries(row ?? {}) as [BadgeMetric, number][],
+    ["comebacks", await comebacks(studentId)],
+  ]);
 }
 
 /**
@@ -240,18 +223,18 @@ async function metricValue(studentId: string, metric: BadgeMetric): Promise<numb
  * paid twice for the same achievement.
  */
 async function seedLegacyConsistency(studentId: string, unlockedAt: string): Promise<void> {
-  const existing = (await runSqlOne<{ total: number }>(
-    "SELECT COUNT(*) AS total FROM achievements WHERE student_id = ? AND badge_key LIKE 'consistency:%'",
+  // One read answers both questions: does a consistency badge already exist,
+  // and which legacy streak badges are there to convert?
+  const rows = (await runSql<{ badge_key: string; is_current: boolean }>(
+    `SELECT badge_key, badge_key LIKE 'consistency:%' AS is_current
+       FROM achievements
+      WHERE student_id = ? AND (badge_key LIKE 'streak_%' OR badge_key LIKE 'consistency:%')`,
     [studentId],
-  )) as { total: number };
+  )) as { badge_key: string; is_current: boolean }[];
 
-  if (existing.total > 0) return;
+  if (rows.some((row) => row.is_current)) return;
 
-  const legacyRows = (await runSql<{ badge_key: string }>(
-    "SELECT badge_key FROM achievements WHERE student_id = ? AND badge_key LIKE 'streak_%'",
-    [studentId],
-  )) as { badge_key: string }[];
-  const legacy = new Set(legacyRows.map((row) => row.badge_key));
+  const legacy = new Set(rows.map((row) => row.badge_key));
 
   const mapping: { badge: string; tier: BadgeTier }[] = [
     { badge: "streak_7", tier: "bronze" },
@@ -304,19 +287,13 @@ export async function ensureBadges(studentId: string, now: Date = new Date()): P
     )) as { badge_key: string }[];
     const owned = new Set(ownedRows.map((row) => row.badge_key));
 
-    const values = new Map<BadgeMetric, number>();
-    const valueFor = async (metric: BadgeMetric): Promise<number> => {
-      const cached = values.get(metric);
-      if (cached !== undefined) return cached;
-      const value = await metricValue(studentId, metric);
-      values.set(metric, value);
-      return value;
-    };
+    const values = await readBadgeMetrics(studentId);
+    const valueFor = (metric: BadgeMetric): number => values.get(metric) ?? 0;
 
     const unlocked: UnlockedBadge[] = [];
 
     for (const track of BADGE_TRACKS) {
-      const value = await valueFor(track.metric);
+      const value = valueFor(track.metric);
 
       for (const tier of track.tiers) {
         const key = `${track.key}:${tier.tier}`;
@@ -401,9 +378,11 @@ export async function getBadgeCollection(
   )) as { badge_key: string }[];
   const owned = new Set(ownedRows.map((row) => row.badge_key));
 
+  const values = await readBadgeMetrics(studentId);
+
   const tracks: BadgeTrackView[] = await Promise.all(
     BADGE_TRACKS.map(async (track) => {
-      const value = await metricValue(studentId, track.metric);
+      const value = values.get(track.metric) ?? 0;
     const tiers: BadgeTierView[] = track.tiers.map((tier) => ({
       tier: tier.tier,
       target: tier.target,

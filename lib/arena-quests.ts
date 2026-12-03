@@ -238,6 +238,7 @@ function seedBlock(
  * a `quest_key` are the retired fixed quests and are never counted.
  */
 export async function ensureArenaQuests(studentId: string, now: Date = new Date()): Promise<void> {
+
   const [daily, weekly, monthly] = QUEST_KINDS.map((kind) => seedBlock(kind, studentId, now));
 
   const rows = await runSqlQuiet<{ d: number; w: number; m: number }>(
@@ -518,6 +519,8 @@ export async function claimArenaQuest(
       refType: kind,
       refId: row.id,
       combo: true,
+      // The claim action opens badges once after the transaction commits.
+      badges: false,
     });
     await grantStarsEntry(studentId, row.reward_stars, `quest:${kind}`, kind, row.id, now);
 

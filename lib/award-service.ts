@@ -148,7 +148,8 @@ export async function xpEarnedToday(studentId: string, now: Date = new Date()): 
 
 /**
  * Credits stars and writes the ledger row that explains them. Used by rewards
- * that have a durable reference (a boss trophy, a calendar claim).
+ * that have a durable reference (a boss trophy, a calendar claim). The ledger
+ * row and the balance move together in one statement.
  */
 export async function grantStarsEntry(
   studentId: string,
@@ -159,16 +160,20 @@ export async function grantStarsEntry(
   now: Date = new Date(),
 ): Promise<number> {
   const stars = Math.max(0, Math.floor(amount));
+  if (stars === 0) return await grantStars(studentId, 0);
 
-  if (stars > 0) {
-    await runSqlExec(
-      `INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [randomUUID(), studentId, stars, reason, refType ?? null, refId ?? null, toDateTime(now)],
-    );
-    await runSqlExec("UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?", [stars, studentId]);
-  }
-  return await grantStars(studentId, 0);
+  const row = (await runSqlOne<{ balance: number }>(
+    `WITH paid AS (
+       INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       RETURNING 1
+     )
+     UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?
+     RETURNING stars_balance AS balance`,
+    [randomUUID(), studentId, stars, reason, refType ?? null, refId ?? null, toDateTime(now), stars, studentId],
+  )) as { balance: number } | undefined;
+
+  return row?.balance ?? 0;
 }
 
 export async function grantStars(studentId: string, amount: number): Promise<number> {
@@ -254,7 +259,8 @@ export async function bankXp(
 
 /**
  * Credits one star per ten granted XP (focus time and study actions), capped at
- * 30 a day. Fixed quest and badge payouts do not pass through here.
+ * 30 a day. Fixed quest and badge payouts do not pass through here. The cap
+ * check, the ledger row and the balance are one statement.
  */
 export async function grantXpStars(
   studentId: string,
@@ -266,24 +272,35 @@ export async function grantXpStars(
 
   const dayStart = startOfDay(now);
   const dayEnd = addDays(dayStart, 1);
-  const row = (await runSqlOne<{ total: number }>(
-    `SELECT COALESCE(SUM(amount), 0) AS total
-       FROM star_events
-      WHERE student_id = ? AND reason = 'xp_stars' AND created_at >= ? AND created_at < ?`,
-    [studentId, toDateTime(dayStart), toDateTime(dayEnd)],
-  )) as { total: number };
+  const row = (await runSqlOne<{ paid: number }>(
+    `WITH spent AS (
+       SELECT COALESCE(SUM(amount), 0)::int AS total
+         FROM star_events
+        WHERE student_id = ? AND reason = 'xp_stars' AND created_at >= ? AND created_at < ?
+     ), pay AS (
+       SELECT LEAST(?::int, GREATEST(0, ?::int - (SELECT total FROM spent)))::int AS amount
+     ), paid AS (
+       INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
+       SELECT ?, ?, amount, 'xp_stars', NULL, NULL, ? FROM pay WHERE amount > 0
+       RETURNING amount
+     )
+     UPDATE students SET stars_balance = stars_balance + COALESCE((SELECT amount FROM paid), 0)
+      WHERE id = ?
+     RETURNING COALESCE((SELECT amount FROM paid), 0)::int AS paid`,
+    [
+      studentId,
+      toDateTime(dayStart),
+      toDateTime(dayEnd),
+      earned,
+      DAILY_STAR_CAP,
+      randomUUID(),
+      studentId,
+      toDateTime(now),
+      studentId,
+    ],
+  )) as { paid: number } | undefined;
 
-  const stars = Math.min(earned, Math.max(0, DAILY_STAR_CAP - row.total));
-  if (stars === 0) return 0;
-
-  await runSqlExec(
-    `INSERT INTO star_events (id, student_id, amount, reason, ref_type, ref_id, created_at)
-     VALUES (?, ?, ?, 'xp_stars', NULL, NULL, ?)`,
-    [randomUUID(), studentId, stars, toDateTime(now)],
-  );
-  await runSqlExec("UPDATE students SET stars_balance = stars_balance + ? WHERE id = ?", [stars, studentId]);
-
-  return stars;
+  return row?.paid ?? 0;
 }
 
 /**
@@ -315,6 +332,52 @@ export async function grantFirstAction(studentId: string, now: Date = new Date()
   return await grantXP(studentId, 5, "first_action", now);
 }
 
+interface GrantContext {
+  student: { xp: number; streak: number; combo_days: number; combo_last_date: string | null } | null;
+  earnedToday: number;
+  banked: { id: string; amount: number }[];
+}
+
+/**
+ * One read for everything a grant needs: the student row, today's XP and any
+ * banked XP that has come due. This used to be three separate statements.
+ */
+async function readGrantContext(studentId: string, now: Date): Promise<GrantContext> {
+  const dayStart = startOfDay(now);
+  const row = (await runSqlOne<{
+    student: GrantContext["student"];
+    earned_today: number;
+    banked: { id: string; amount: number }[];
+  }>(
+    `SELECT
+       (SELECT to_jsonb(s) FROM (SELECT xp, streak, combo_days, combo_last_date FROM students WHERE id = ?) s) AS student,
+       (SELECT COALESCE(SUM(amount), 0)::int FROM xp_events
+         WHERE student_id = ? AND created_at >= ? AND created_at < ?) AS earned_today,
+       (SELECT COALESCE(json_agg(json_build_object('id', id, 'amount', amount)), '[]'::json)
+          FROM xp_bank WHERE student_id = ? AND paid_at IS NULL AND available_date <= ?) AS banked`,
+    [
+      studentId,
+      studentId,
+      toDateTime(dayStart),
+      toDateTime(addDays(dayStart, 1)),
+      studentId,
+      toDateKey(dayStart),
+    ],
+  )) as
+    | {
+        student: GrantContext["student"];
+        earned_today: number;
+        banked: { id: string; amount: number }[];
+      }
+    | undefined;
+
+  return {
+    student: row?.student ?? null,
+    earnedToday: row?.earned_today ?? 0,
+    banked: (row?.banked ?? []) as { id: string; amount: number }[],
+  };
+}
+
 export interface XpGrant {
   baseAmount: number;
   multiplier: number;
@@ -336,15 +399,16 @@ export async function grantXP(
   baseAmount: number,
   reason: string,
   now: Date = new Date(),
-  options: { refType?: string; refId?: string; combo?: boolean } = {},
+  options: { refType?: string; refId?: string; combo?: boolean; badges?: boolean } = {},
 ): Promise<XpGrant> {
-  // Older overflow is paid before this grant so the queue keeps moving.
-  await releaseBankedXp(studentId, now);
-
-  const student = (await runSqlOne<{ xp: number; streak: number; combo_days: number; combo_last_date: string | null }>(
-    "SELECT xp, streak, combo_days, combo_last_date FROM students WHERE id = ?",
-    [studentId],
-  )) as { xp: number; streak: number; combo_days: number; combo_last_date: string | null } | undefined;
+  // Older overflow is paid before this grant so the queue keeps moving. With
+  // nothing banked (the normal case) the context above already has the truth.
+  let context = await readGrantContext(studentId, now);
+  if (context.banked.length > 0) {
+    await releaseBankedXp(studentId, now);
+    context = await readGrantContext(studentId, now);
+  }
+  const { student } = context;
 
   if (!student) {
     return {
@@ -366,26 +430,47 @@ export async function grantXP(
       )
     : streakMultiplier(student.streak);
   const scaled = Math.round(Math.max(0, baseAmount) * multiplier);
-  const remaining = Math.max(0, DAILY_XP_CAP - (await xpEarnedToday(studentId, now)));
+  const remaining = Math.max(0, DAILY_XP_CAP - context.earnedToday);
   const granted = Math.min(scaled, remaining);
 
+  let totalXp = student.xp;
   if (granted > 0) {
-    await runSqlExec(
-      "INSERT INTO xp_events (id, student_id, amount, reason, created_at) VALUES (?, ?, ?, ?, ?)",
-      [randomUUID(), studentId, granted, reason, toDateTime(now)],
-    );
-    await runSqlExec("UPDATE students SET xp = xp + ? WHERE id = ?", [granted, studentId]);
+    // The ledger row and the balance move in one statement. The ref is what
+    // lets a topic or sheet award be spotted later, so a trigger moved back
+    // and forth cannot pay twice.
+    const updated = (await runSqlOne<{ xp: number }>(
+      `WITH paid AS (
+         INSERT INTO xp_events (id, student_id, amount, reason, created_at, ref_type, ref_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         RETURNING 1
+       )
+       UPDATE students SET xp = xp + ? WHERE id = ?
+       RETURNING xp`,
+      [
+        randomUUID(),
+        studentId,
+        granted,
+        reason,
+        toDateTime(now),
+        options.refType ?? null,
+        options.refId ?? null,
+        granted,
+        studentId,
+      ],
+    )) as { xp: number } | undefined;
+    totalXp = updated?.xp ?? student.xp + granted;
   }
 
   if (scaled > granted) {
     await bankXp(studentId, scaled - granted, reason, now, options.refType, options.refId);
   }
 
-  const totalXp = student.xp + granted;
   const level = levelFromXp(totalXp);
 
-  const { ensureBadges } = await import("./badges");
-  await ensureBadges(studentId, now);
+  if (options.badges !== false) {
+    const { ensureBadges } = await import("./badges");
+    await ensureBadges(studentId, now);
+  }
 
   // Quest rows for the current period are written on the XP path, so the
   // Arena and Focus boards stay read-only. Dynamic import breaks the cycle.
