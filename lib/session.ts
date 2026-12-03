@@ -3,6 +3,7 @@ import "server-only";
 import { cache } from "react";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { runSqlOne, runSqlExec } from "./db";
+import { cachedRead } from "./read-cache";
 import { toDateTime } from "./quests";
 import { sessionSecret } from "./session-secret";
 import type { Student } from "./types";
@@ -56,17 +57,36 @@ function verifySessionCookieValue(cookieValue: string): string | null {
   return studentId;
 }
 
+/** Verifies the signed cookie value without touching the database. */
+export function studentIdFromSessionCookieValue(cookieValue: string): string | null {
+  return verifySessionCookieValue(cookieValue);
+}
+
+/**
+ * The student row is read on nearly every page and only changes when that
+ * student writes something, which already drops the read cache. Reusing it for
+ * a short window keeps navigation from paying a Supabase round trip.
+ */
 export const getStudent = cache(async (cookieValue: string): Promise<Student | null> => {
   const studentId = verifySessionCookieValue(cookieValue);
   if (!studentId) return null;
 
-  const student = (await runSqlOne<Student>(
-    "SELECT * FROM students WHERE id = ?",
-    [studentId],
-  )) as Student | undefined;
-
-  return student ?? null;
+  return await cachedRead(`student:${studentId}`, 30_000, async () => {
+    const student = (await runSqlOne<Student>("SELECT * FROM students WHERE id = ?", [
+      studentId,
+    ])) as Student | undefined;
+    return student ?? null;
+  });
 });
+
+/**
+ * Quest rows are created on write paths only, so a desk that has never earned
+ * XP yet still gets its first board when the student signs in.
+ */
+async function seedQuestBoard(studentId: string, now: Date): Promise<void> {
+  const { ensureArenaQuests } = await import("./arena-quests");
+  await ensureArenaQuests(studentId, now);
+}
 
 export async function signInStudent(
   displayName: string,
@@ -83,6 +103,7 @@ export async function signInStudent(
       classLevel || existing.class_level,
       existing.id,
     ]);
+    await seedQuestBoard(existing.id, now);
     return {
       ...existing,
       class_level: classLevel || existing.class_level,
@@ -101,7 +122,7 @@ export async function signInStudent(
     show_on_leaderboard: 1,
     quiet_mode: 0,
     streak_freezes: 0,
-        prestige_count: 0,
+    prestige_count: 0,
     hide_game: 0,
     combo_days: 0,
     combo_last_date: null,
@@ -115,5 +136,6 @@ export async function signInStudent(
     [student.id, student.display_name, student.class_level, student.created_at],
   );
 
+  await seedQuestBoard(student.id, now);
   return student;
 }

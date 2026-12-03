@@ -7,7 +7,6 @@ import {
   effectiveComboDays,
   grantStars,
   levelProgress,
-  releaseBankedXp,
   streakMultiplier,
   xpEarnedToday,
   type LevelProgress,
@@ -149,52 +148,61 @@ export interface ArenaOverview {
 
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
-/** Everything the Arena Home screen renders, all of it read from real rows. */
+/**
+ * Everything the Arena Home screen renders, all of it read from real rows.
+ * Reads only: banked XP is released by the grants that create it, so opening
+ * Arena no longer performs a write.
+ */
 export async function getArenaOverview(studentId: string, now: Date = new Date()): Promise<ArenaOverview | null> {
-  // Opening Arena is enough to collect yesterday's overflow.
-  await releaseBankedXp(studentId, now);
-
-  const student = (await runSqlOne(
-    "SELECT xp, streak, longest_streak, stars_balance, prestige_count, combo_days, combo_last_date FROM students WHERE id = ?",
-    [studentId],
-  )) as
-    | {
-        xp: number;
-        streak: number;
-        longest_streak: number;
-        stars_balance: number;
-        prestige_count: number;
-        combo_days: number;
-        combo_last_date: string | null;
-      }
-    | undefined;
-
-  if (!student) return null;
-
   const dayStart = startOfDay(now);
   const dayEnd = addDays(dayStart, 1);
-
-  const todayFocus = (await runSqlOne(
-    `SELECT COALESCE(SUM(minutes), 0) AS minutes, COUNT(*) AS sessions
-       FROM focus_sessions
-      WHERE student_id = ? AND started_at >= ? AND started_at < ?`,
-    [studentId, toDateTime(dayStart), toDateTime(dayEnd)],
-  )) as {
-    minutes: number;
-    sessions: number;
-  };
-
   const weekStart = addDays(dayStart, -6);
-  const focusRows = (await runSql(
-    `SELECT substr(started_at, 1, 10) AS day, SUM(minutes) AS minutes
-       FROM focus_sessions
-      WHERE student_id = ? AND started_at >= ? AND started_at < ?
-      GROUP BY day`,
-    [studentId, toDateTime(weekStart), toDateTime(dayEnd)],
-  )) as {
-    day: string;
-    minutes: number;
-  }[];
+
+  const [student, todayFocus, focusRows, sheets, todayXp, reward] = await Promise.all([
+    runSqlOne(
+      "SELECT xp, streak, longest_streak, stars_balance, prestige_count, combo_days, combo_last_date FROM students WHERE id = ?",
+      [studentId],
+    ) as Promise<
+      | {
+          xp: number;
+          streak: number;
+          longest_streak: number;
+          stars_balance: number;
+          prestige_count: number;
+          combo_days: number;
+          combo_last_date: string | null;
+        }
+      | undefined
+    >,
+    runSqlOne(
+      `SELECT COALESCE(SUM(minutes), 0) AS minutes, COUNT(*) AS sessions
+         FROM focus_sessions
+        WHERE student_id = ? AND started_at >= ? AND started_at < ?`,
+      [studentId, toDateTime(dayStart), toDateTime(dayEnd)],
+    ) as Promise<{ minutes: number; sessions: number }>,
+    runSql(
+      `SELECT substr(started_at, 1, 10) AS day, SUM(minutes) AS minutes
+         FROM focus_sessions
+        WHERE student_id = ? AND started_at >= ? AND started_at < ?
+        GROUP BY day`,
+      [studentId, toDateTime(weekStart), toDateTime(dayEnd)],
+    ) as Promise<{ day: string; minutes: number }[]>,
+    runSql<ArenaSheet>(
+      `SELECT s.id, s.subject, s.title,
+              COUNT(t.id) AS total,
+              COALESCE(SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END), 0) AS done
+         FROM sheets s
+         LEFT JOIN topics t ON t.sheet_id = s.id
+        WHERE s.student_id = ?
+        GROUP BY s.id
+        ORDER BY s.created_at DESC`,
+      [studentId],
+    ) as Promise<ArenaSheet[]>,
+    xpEarnedToday(studentId, now),
+    getDailyReward(studentId, now),
+  ]);
+
+  if (!student) return null;
 
   const minutesByDay = new Map(focusRows.map((row) => [row.day, row.minutes]));
   const activity: ActivityDay[] = Array.from({ length: 7 }, (_, index) => {
@@ -207,18 +215,6 @@ export async function getArenaOverview(studentId: string, now: Date = new Date()
     };
   });
 
-  const sheets = (await runSql<ArenaSheet>(
-    `SELECT s.id, s.subject, s.title,
-            COUNT(t.id) AS total,
-            COALESCE(SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END), 0) AS done
-       FROM sheets s
-       LEFT JOIN topics t ON t.sheet_id = s.id
-      WHERE s.student_id = ?
-      GROUP BY s.id
-      ORDER BY s.created_at DESC`,
-    [studentId],
-  )) as ArenaSheet[];
-
   const comboDays = effectiveComboDays(student.combo_days, student.combo_last_date, now);
 
   return {
@@ -230,32 +226,51 @@ export async function getArenaOverview(studentId: string, now: Date = new Date()
     multiplier: streakMultiplier(student.streak),
     comboDays,
     comboMultiplier: comboMultiplier(comboDays),
-    todayXp: await xpEarnedToday(studentId, now),
+    todayXp,
     dailyCap: DAILY_XP_CAP,
     focus: { minutes: todayFocus.minutes, sessions: todayFocus.sessions },
     activity,
     sheets,
-    reward: await getDailyReward(studentId, now),
+    reward,
   };
 }
 
 /**
- * The single source of the in-app dot: a daily reward waiting to be claimed,
- * or an unclaimed quest row. Computed in one lightweight query so layout
- * navigation never blocks on reconciliation.
+ * Counts quests that are actually finished but unclaimed, using the same
+ * metric rules as the Arena board. One statement, so it can be embedded in a
+ * layout query without an extra round trip. Takes the student id three times.
  */
-export async function hasArenaNudge(studentId: string, now: Date = new Date()): Promise<boolean> {
-  const today = toDateKey(startOfDay(now));
-  const row = (await runSqlOne<{ nudge: number }>(
-    `SELECT CASE WHEN
-       NOT EXISTS (SELECT 1 FROM daily_claims WHERE student_id = ? AND claim_date = ?)
-       OR EXISTS (SELECT 1 FROM daily_quests WHERE student_id = ? AND completed = 0)
-       OR EXISTS (SELECT 1 FROM weekly_quests WHERE student_id = ? AND completed = 0)
-       OR EXISTS (SELECT 1 FROM monthly_quests WHERE student_id = ? AND completed = 0)
-     THEN 1 ELSE 0 END AS nudge`,
-    [studentId, today, studentId, studentId, studentId],
-  )) as { nudge: number } | undefined;
-  return (row?.nudge ?? 0) === 1;
-}
-
-
+export const CLAIMABLE_QUEST_COUNT_SQL = `
+  SELECT COUNT(*) FROM (
+    SELECT student_id, quest_key, target, period_start, period_end
+      FROM daily_quests WHERE student_id = ? AND completed = 0 AND quest_key IS NOT NULL
+    UNION ALL
+    SELECT student_id, quest_key, target, period_start, period_end
+      FROM weekly_quests WHERE student_id = ? AND completed = 0 AND quest_key IS NOT NULL
+    UNION ALL
+    SELECT student_id, quest_key, target, period_start, period_end
+      FROM monthly_quests WHERE student_id = ? AND completed = 0 AND quest_key IS NOT NULL
+  ) q
+  WHERE CASE split_part(q.quest_key, ':', 1)
+    WHEN 'sessions' THEN (SELECT COUNT(*)::int FROM focus_sessions f
+      WHERE f.student_id = q.student_id AND f.started_at >= q.period_start AND f.started_at < q.period_end)
+    WHEN 'minutes' THEN (SELECT COALESCE(SUM(f.minutes), 0)::int FROM focus_sessions f
+      WHERE f.student_id = q.student_id AND f.started_at >= q.period_start AND f.started_at < q.period_end)
+    WHEN 'focusDays' THEN (SELECT COUNT(DISTINCT substr(f.started_at, 1, 10))::int FROM focus_sessions f
+      WHERE f.student_id = q.student_id AND f.started_at >= q.period_start AND f.started_at < q.period_end)
+    WHEN 'topicsDone' THEN (SELECT COUNT(*)::int FROM topics t JOIN sheets s ON s.id = t.sheet_id
+      WHERE s.student_id = q.student_id AND t.status = 'done'
+        AND t.updated_at >= q.period_start AND t.updated_at < q.period_end)
+    WHEN 'topicsStarted' THEN (SELECT COUNT(*)::int FROM topics t JOIN sheets s ON s.id = t.sheet_id
+      WHERE s.student_id = q.student_id AND t.status <> 'not_started'
+        AND t.updated_at >= q.period_start AND t.updated_at < q.period_end)
+    WHEN 'sheetsTouched' THEN (SELECT COUNT(DISTINCT t.sheet_id)::int FROM topics t JOIN sheets s ON s.id = t.sheet_id
+      WHERE s.student_id = q.student_id
+        AND t.updated_at >= q.period_start AND t.updated_at < q.period_end)
+    WHEN 'sheetsCompleted' THEN (SELECT COUNT(*)::int FROM sheets s
+      WHERE s.student_id = q.student_id
+        AND EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id)
+        AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.sheet_id = s.id AND t.status <> 'done')
+        AND (SELECT MAX(t.updated_at) FROM topics t WHERE t.sheet_id = s.id) >= q.period_start
+        AND (SELECT MAX(t.updated_at) FROM topics t WHERE t.sheet_id = s.id) < q.period_end)
+  END >= q.target`;

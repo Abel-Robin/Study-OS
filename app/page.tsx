@@ -4,9 +4,12 @@ import { createSheetAction } from "@/app/actions/sheets";
 import { signInAction, signOutAction } from "@/app/actions/session";
 import { LandingRestore } from "@/components/landing/restore";
 import { SheetCard, type TopicSummary } from "@/components/sheets/sheet-card";
-import { DAILY_XP_CAP, levelProgress, streakMultiplier, xpEarnedToday } from "@/lib/award-service";
-import { runSql, runSqlOne } from "@/lib/db";
-import { getStudent, readSessionCookie } from "@/lib/session";
+import { DAILY_XP_CAP, levelProgress, streakMultiplier } from "@/lib/award-service";
+import { runSqlOne } from "@/lib/db";
+import { cachedRead } from "@/lib/read-cache";
+import { addDays, startOfDay, toDateTime } from "@/lib/quests";
+import { readSessionCookie, studentIdFromSessionCookieValue } from "@/lib/session";
+import type { Student } from "@/lib/types";
 
 interface SheetRow {
   id: string;
@@ -18,6 +21,24 @@ interface SheetRow {
 
 interface TopicRow extends TopicSummary {
   sheet_id: string;
+}
+
+interface AttemptRow {
+  label: string;
+  score: number;
+  out_of: number;
+  taken_at: string;
+  sheet_title: string;
+  subject: string;
+}
+
+interface DashboardPayload {
+  student: Student | null;
+  sheets: SheetRow[];
+  topics: (TopicRow & { updated_at: string })[];
+  attempts: AttemptRow[];
+  due_flashcards: number;
+  today_xp: number;
 }
 
 function StatCard({
@@ -106,9 +127,86 @@ function Welcome() {
   );
 }
 
+/**
+ * One statement returns the whole desk, so a cold render needs a single
+ * round trip instead of waiting on the session lookup first.
+ */
+async function loadDesk(studentId: string): Promise<DashboardPayload> {
+  const dayStart = startOfDay(new Date());
+  const dayEnd = addDays(dayStart, 1);
+
+  const result = (await runSqlOne<{ payload: DashboardPayload }>(
+    `SELECT json_build_object(
+       'student', (SELECT to_jsonb(st) FROM (SELECT * FROM students WHERE id = ?) st),
+       'sheets', COALESCE((
+         SELECT json_agg(to_jsonb(sh) ORDER BY sh.created_at DESC)
+           FROM (SELECT id, subject, title, exam_date, created_at
+                   FROM sheets WHERE student_id = ?) sh
+       ), '[]'::json),
+       'topics', COALESCE((
+         SELECT json_agg(to_jsonb(tp) ORDER BY tp.updated_at DESC)
+           FROM (SELECT t.id, t.sheet_id, t.title, t.status, t.updated_at
+                   FROM topics t
+                   JOIN sheets s ON s.id = t.sheet_id
+                  WHERE s.student_id = ?) tp
+       ), '[]'::json),
+       'attempts', COALESCE((
+         SELECT json_agg(to_jsonb(ra) ORDER BY ra.created_at DESC)
+           FROM (SELECT a.label, a.score, a.out_of, a.taken_at,
+                        s.title AS sheet_title, s.subject, a.created_at
+                   FROM attempts a
+                   JOIN sheets s ON s.id = a.sheet_id
+                  WHERE s.student_id = ?
+                  ORDER BY a.created_at DESC
+                  LIMIT 3) ra
+       ), '[]'::json),
+       'due_flashcards', (SELECT COUNT(*)::int FROM flashcards
+                           WHERE student_id = ? AND due_at <= ?),
+       'today_xp', (SELECT COALESCE(SUM(amount), 0)::int FROM xp_events
+                     WHERE student_id = ? AND created_at >= ? AND created_at < ?)
+     ) AS payload`,
+    [
+      studentId,
+      studentId,
+      studentId,
+      studentId,
+      studentId,
+      new Date().toISOString(),
+      studentId,
+      toDateTime(dayStart),
+      toDateTime(dayEnd),
+    ],
+  )) as { payload: DashboardPayload } | undefined;
+
+  return (
+    result?.payload ?? {
+      student: null,
+      sheets: [],
+      topics: [],
+      attempts: [],
+      due_flashcards: 0,
+      today_xp: 0,
+    }
+  );
+}
+
+// Cleared by the write itself (see lib/read-cache), so the dashboard always
+// shows a completed topic or a finished focus session on the next render.
+const getDesk = (studentId: string) =>
+  cachedRead(`desk:${studentId}`, 30_000, () => loadDesk(studentId));
+
 export default async function DashboardPage() {
   const cookieStore = await headers();
-  const student = await getStudent(await readSessionCookie(cookieStore.get("cookie")));
+  const studentId = studentIdFromSessionCookieValue(
+    await readSessionCookie(cookieStore.get("cookie")),
+  );
+
+  if (!studentId) {
+    return <Welcome />;
+  }
+
+  const payload = await getDesk(studentId);
+  const student = payload.student;
 
   if (!student) {
     return <Welcome />;
@@ -117,35 +215,8 @@ export default async function DashboardPage() {
   const hideGame = student.hide_game === 1;
   const progress = levelProgress(student.xp);
   const multiplier = streakMultiplier(student.streak);
-
-  const [sheets, topics, recentAttempts, dueFlashcards, todayXp] = await Promise.all([
-    runSql<SheetRow>(
-      "SELECT id, subject, title, exam_date, created_at FROM sheets WHERE student_id = ? ORDER BY created_at DESC",
-      [student.id],
-    ),
-    runSql<TopicRow & { updated_at: string }>(
-      `SELECT t.id, t.sheet_id, t.title, t.status, t.updated_at
-         FROM topics t
-         JOIN sheets s ON s.id = t.sheet_id
-        WHERE s.student_id = ?
-        ORDER BY t.updated_at DESC`,
-      [student.id],
-    ),
-    runSql<{ label: string; score: number; out_of: number; taken_at: string; sheet_title: string; subject: string }>(
-      `SELECT a.label, a.score, a.out_of, a.taken_at, s.title AS sheet_title, s.subject
-         FROM attempts a
-         JOIN sheets s ON s.id = a.sheet_id
-        WHERE s.student_id = ?
-        ORDER BY a.created_at DESC
-        LIMIT 3`,
-      [student.id],
-    ),
-    runSqlOne<{ total: number }>(
-      "SELECT COUNT(*) AS total FROM flashcards WHERE student_id = ? AND due_at <= ?",
-      [student.id, new Date().toISOString()],
-    ),
-    xpEarnedToday(student.id),
-  ]);
+  const { sheets, topics, attempts: recentAttempts, due_flashcards: dueFlashcards, today_xp: todayXp } =
+    payload;
 
   const topicsBySheet = new Map<string, TopicRow[]>();
   for (const topic of topics) {
@@ -317,10 +388,10 @@ export default async function DashboardPage() {
         </section>
       )}
 
-      {(dueFlashcards?.total ?? 0) > 0 && (
+      {dueFlashcards > 0 && (
         <p className="text-sm text-white/60">
           <Link href="/sheets" className="text-ember-300 hover:text-ember-200">
-            {dueFlashcards?.total ?? 0} flashcards due today
+            {dueFlashcards} flashcards due today
           </Link>
         </p>
       )}

@@ -12,7 +12,8 @@ import {
   PRESTIGE_MAX,
   PRESTIGE_STARS,
 } from "@/lib/prestige";
-import { getCurrentSeason, getSeasonOverview, seasonProgress, seasonXpFor } from "@/lib/seasons";
+import { cachedRead } from "@/lib/read-cache";
+import { getSeasonOverview, seasonProgress } from "@/lib/seasons";
 import { getSeasonTabHref } from "@/lib/nav";
 import { getShopState } from "@/lib/shop";
 import { getStudent, readSessionCookie } from "@/lib/session";
@@ -37,6 +38,34 @@ function Tile({
   );
 }
 
+interface ArenaHomePayload {
+  overview: Awaited<ReturnType<typeof getArenaOverview>>;
+  shop: Awaited<ReturnType<typeof getShopState>>;
+  prestigeState: Awaited<ReturnType<typeof getPrestigeState>>;
+  seasonOverview: Awaited<ReturnType<typeof getSeasonOverview>>;
+  bossBoardRaw: Awaited<ReturnType<typeof getBossBoard>>;
+}
+
+/**
+ * Every section reads its own rows, so they all go out at once. Season XP
+ * comes back with the season overview instead of a second round trip, and the
+ * whole payload is reused until something is written.
+ */
+async function readArenaHome(studentId: string): Promise<ArenaHomePayload> {
+  const [overview, shop, prestigeState, seasonOverview, bossBoardRaw] = await Promise.all([
+    getArenaOverview(studentId),
+    getShopState(studentId),
+    getPrestigeState(studentId),
+    getSeasonOverview(studentId),
+    getBossBoard(studentId),
+  ]);
+
+  return { overview, shop, prestigeState, seasonOverview, bossBoardRaw };
+}
+
+const loadArenaHome = (studentId: string) =>
+  cachedRead(`arena-home:${studentId}`, 30_000, () => readArenaHome(studentId));
+
 export default async function ArenaHomePage() {
   const cookieStore = await headers();
   const student = await getStudent(await readSessionCookie(cookieStore.get("cookie")));
@@ -45,25 +74,17 @@ export default async function ArenaHomePage() {
     redirect("/");
   }
 
-  const overview = await getArenaOverview(student.id);
-  if (!overview) {
+  const { overview, shop, prestigeState, seasonOverview, bossBoardRaw } =
+    await loadArenaHome(student.id);
+
+  if (!overview || !seasonOverview) {
     redirect("/");
   }
 
-  const [shop, prestigeState, season, seasonOverview, bossBoardRaw] = await Promise.all([
-    getShopState(student.id),
-    getPrestigeState(student.id),
-    getCurrentSeason(),
-    getSeasonOverview(student.id),
-    getBossBoard(student.id),
-  ]);
   const look = shop ? equippedItems(shop) : null;
-
   const { progress, reward, activity, focus, sheets } = overview;
-  const seasonXp = await seasonXpFor(student.id, season);
-  if (!seasonOverview) {
-    redirect("/");
-  }
+  const season = seasonOverview.season;
+  const seasonXp = seasonOverview.selfXp;
   const bossBoard = bossBoardRaw.slice(0, 3);
   const peakMinutes = Math.max(1, ...activity.map((day) => day.minutes));
   const activeSheets = sheets

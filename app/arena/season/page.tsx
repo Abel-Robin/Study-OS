@@ -41,7 +41,7 @@ export default async function SeasonPage() {
     redirect("/arena");
   }
 
-  const { season, selfXp, selfTier, selfIntoTier, selfProgress, tiersReached, seasonLengthDays, daysLeft, discountItems } =
+  const { season, selfXp, selfTier, selfIntoTier, selfProgress, seasonLengthDays, daysLeft, discountItems } =
     overview;
 
   const daysElapsed = seasonLengthDays - daysLeft;
@@ -94,7 +94,7 @@ export default async function SeasonPage() {
           </li>
           <li className="rounded-2xl border border-white/10 bg-ink-900/60 px-4 py-3">
             <p className="text-[0.65rem] uppercase tracking-[0.22em] text-white/40">Tiers reached</p>
-            <p className="mt-1 text-2xl font-semibold text-white">{tiersReached}</p>
+            <p className="mt-1 text-2xl font-semibold text-white">{selfTier}</p>
             <p className="mt-1 text-xs text-white/40">of 20</p>
           </li>
           <li className="rounded-2xl border border-white/10 bg-ink-900/60 px-4 py-3">
@@ -156,8 +156,8 @@ export default async function SeasonPage() {
       )}
 
       <p className="text-xs leading-relaxed text-white/30">
-        Season XP is the XP you earned this season. Every tier is recorded the first time you cross it, and the
-        discounts above are your season-only deals at the tier they unlock at.
+        Season XP is the XP you earned this season. Your tier is worked out from it, so the count above is always
+        the tier you have reached, and the discounts are your season-only deals at the tier they unlock at.
       </p>
     </div>
   );

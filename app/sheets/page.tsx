@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { createSheetAction } from "@/app/actions/sheets";
 import Link from "next/link";
 import { runSql } from "@/lib/db";
+import { cachedRead } from "@/lib/read-cache";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 interface SheetRow {
@@ -12,6 +13,16 @@ interface SheetRow {
   exam_date: string | null;
 }
 
+async function readSheets(studentId: string): Promise<SheetRow[]> {
+  return (await runSql<SheetRow>(
+    "SELECT id, subject, title, exam_date FROM sheets WHERE student_id = ? ORDER BY created_at DESC",
+    [studentId],
+  )) as SheetRow[];
+}
+
+const loadSheets = (studentId: string) =>
+  cachedRead(`sheets:${studentId}`, 30_000, () => readSheets(studentId));
+
 export default async function SheetsPage() {
   const cookieStore = await headers();
   const student = await getStudent(await readSessionCookie(cookieStore.get("cookie")));
@@ -20,10 +31,7 @@ export default async function SheetsPage() {
     redirect("/");
   }
 
-  const sheets = (await runSql<SheetRow>(
-    "SELECT id, subject, title, exam_date FROM sheets WHERE student_id = ? ORDER BY created_at DESC",
-    [student.id],
-  )) as SheetRow[];
+  const sheets = await loadSheets(student.id);
 
   return (
     <div className="space-y-6">

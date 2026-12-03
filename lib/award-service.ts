@@ -387,6 +387,11 @@ export async function grantXP(
   const { ensureBadges } = await import("./badges");
   await ensureBadges(studentId, now);
 
+  // Quest rows for the current period are written on the XP path, so the
+  // Arena and Focus boards stay read-only. Dynamic import breaks the cycle.
+  const { ensureArenaQuests } = await import("./arena-quests");
+  await ensureArenaQuests(studentId, now);
+
   return {
     baseAmount,
     multiplier,

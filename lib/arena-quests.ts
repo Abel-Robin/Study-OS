@@ -6,11 +6,11 @@ import {
   effectiveComboDays,
   grantStarsEntry,
   grantXP,
-  releaseBankedXp,
   xpEarnedToday,
   xpMultiplier,
 } from "./award-service";
-import { runSql, runSqlOne, runSqlExec } from "./db";
+import { runSql, runSqlOne, runSqlExec, runSqlQuiet, withTransaction } from "./db";
+import { invalidateReadCache } from "./read-cache";
 import { periodBounds, questPeriodLabel, startOfDay, toDateKey, toDateTime } from "./quests";
 import type { QuestDifficulty } from "./types";
 
@@ -182,48 +182,74 @@ const KIND_REWARDS: Record<ArenaQuestKind, { xp: number; stars: number }> = {
   monthly: { xp: MONTHLY_QUEST_XP, stars: MONTHLY_QUEST_STARS },
 };
 
+const QUEST_COLUMNS = `(id, student_id, difficulty, description, target, reward_xp, reward_stars,
+            completed, completed_at, period_start, period_end, quest_key)`;
+
+const QUEST_VALUE_ROW =
+  "(?::text, ?::text, ?::text, ?::text, ?::int, ?::int, ?::int, 0, NULL::text, ?::text, ?::text, ?::text)";
+
+/** The INSERT for one period kind, guarded so an existing board is untouched. */
+function seedBlock(
+  kind: ArenaQuestKind,
+  studentId: string,
+  now: Date,
+): { sql: string; params: unknown[] } {
+  const bounds = periodBounds(kind, now);
+  const table = QUEST_TABLES[kind];
+  const rewards = KIND_REWARDS[kind];
+  const quests = poolFor(kind, now);
+  const params: unknown[] = [];
+
+  for (const quest of quests) {
+    params.push(
+      `${studentId}:${kind}:${bounds.startDate}:${quest.metric}:${quest.target}`,
+      studentId,
+      quest.difficulty,
+      quest.description,
+      quest.target,
+      rewards.xp,
+      rewards.stars,
+      bounds.start,
+      bounds.end,
+      questKey(quest),
+    );
+  }
+
+  params.push(studentId, bounds.start);
+
+  return {
+    sql: `INSERT INTO ${table} ${QUEST_COLUMNS}
+          SELECT * FROM (VALUES ${quests.map(() => QUEST_VALUE_ROW).join(", ")}) AS v(
+            id, student_id, difficulty, description, target, reward_xp, reward_stars,
+            completed, completed_at, period_start, period_end, quest_key)
+          WHERE NOT EXISTS (
+            SELECT 1 FROM ${table}
+             WHERE student_id = ?::text AND period_start = ?::text AND quest_key IS NOT NULL)
+          ON CONFLICT (id) DO NOTHING
+          RETURNING 1`,
+    params,
+  };
+}
+
 /**
  * Writes this period's three dailies, three weeklies and three monthlies if
- * they are missing. Rows without a `quest_key` are the retired fixed quests:
- * they are never counted as this period's board, and the schema cleanup drops
- * them once a current quest occupies the same slot.
+ * they are missing — all three guarded inserts travel as one statement, so a
+ * write pays one round trip instead of three counts plus inserts. Rows without
+ * a `quest_key` are the retired fixed quests and are never counted.
  */
 export async function ensureArenaQuests(studentId: string, now: Date = new Date()): Promise<void> {
-  for (const kind of QUEST_KINDS) {
-    const bounds = periodBounds(kind, now);
-    const table = QUEST_TABLES[kind];
+  const [daily, weekly, monthly] = QUEST_KINDS.map((kind) => seedBlock(kind, studentId, now));
 
-    const existing = (await runSqlOne<{ total: number }>(
-      `SELECT COUNT(*) AS total FROM ${table} WHERE student_id = ? AND period_start = ? AND quest_key IS NOT NULL`,
-      [studentId, bounds.start],
-    )) as { total: number };
+  const rows = await runSqlQuiet<{ d: number; w: number; m: number }>(
+    `WITH d AS (${daily.sql}), w AS (${weekly.sql}), m AS (${monthly.sql})
+     SELECT (SELECT COUNT(*) FROM d)::int AS d,
+            (SELECT COUNT(*) FROM w)::int AS w,
+            (SELECT COUNT(*) FROM m)::int AS m`,
+    [...daily.params, ...weekly.params, ...monthly.params],
+  );
 
-    if (existing.total > 0) continue;
-
-    const rewards = KIND_REWARDS[kind];
-
-    for (const quest of poolFor(kind, now)) {
-      await runSqlExec(
-        `INSERT INTO ${table}
-           (id, student_id, difficulty, description, target, reward_xp, reward_stars,
-            completed, completed_at, period_start, period_end, quest_key)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)
-         ON CONFLICT (id) DO NOTHING`,
-        [
-          `${studentId}:${kind}:${bounds.startDate}:${quest.metric}:${quest.target}`,
-          studentId,
-          quest.difficulty,
-          quest.description,
-          quest.target,
-          rewards.xp,
-          rewards.stars,
-          bounds.start,
-          bounds.end,
-          questKey(quest),
-        ],
-      );
-    }
-  }
+  const inserted = (rows[0]?.d ?? 0) + (rows[0]?.w ?? 0) + (rows[0]?.m ?? 0);
+  if (inserted > 0) invalidateReadCache();
 }
 
 export interface ArenaQuest {
@@ -310,16 +336,16 @@ async function readQuests(
   return result;
 }
 
-/** This period's board: three pooled dailies, three fixed weeklies, three monthlies. */
-export async function getArenaQuestBoard(
-  studentId: string,
-  now: Date = new Date(),
-  options: { release?: boolean } = {},
-): Promise<ArenaQuestBoard> {
-  await ensureArenaQuests(studentId, now);
+interface BoardParts {
+  student: { streak: number; combo_days: number; combo_last_date: string | null } | undefined;
+  daily: ArenaQuest[];
+  weekly: ArenaQuest[];
+  monthly: ArenaQuest[];
+  todayXp: number;
+}
 
-  const [released, student, daily, weekly, monthly, todayXp] = await Promise.all([
-    options.release !== false ? releaseBankedXp(studentId, now) : Promise.resolve(),
+async function readBoardParts(studentId: string, now: Date): Promise<BoardParts> {
+  const [student, daily, weekly, monthly, todayXp] = await Promise.all([
     runSqlOne<{ streak: number; combo_days: number; combo_last_date: string | null }>(
       "SELECT streak, combo_days, combo_last_date FROM students WHERE id = ?",
       [studentId],
@@ -330,9 +356,54 @@ export async function getArenaQuestBoard(
     xpEarnedToday(studentId, now),
   ]);
 
+  return {
+    student: student as BoardParts["student"],
+    daily,
+    weekly,
+    monthly,
+    todayXp,
+  };
+}
+
+/**
+ * This period's board: three pooled dailies, three fixed weeklies, three
+ * monthlies. Normally read-only; when the period has no rows yet (the first
+ * visit of a new day, week or month) it seeds them once and reads again, so
+ * the board is never empty until XP is earned.
+ */
+export async function getArenaQuestBoard(
+  studentId: string,
+  now: Date = new Date(),
+): Promise<ArenaQuestBoard> {
+  // The seed is one idempotent statement and usually inserts nothing, so it
+  // rides along with the read instead of adding a round trip. A new day does
+  // one re-read after the rows land.
+  const [first, seeded] = await Promise.all([
+    readBoardParts(studentId, now),
+    ensureArenaQuests(studentId, now).then(
+      () => true,
+      (error) => {
+        // A failed seed shows yesterday's board until it succeeds; it must not
+        // take the whole page down.
+        console.error("ensureArenaQuests failed", error);
+        return false;
+      },
+    ),
+  ]);
+
+  let parts = first;
+  if (
+    seeded &&
+    (parts.daily.length === 0 || parts.weekly.length === 0 || parts.monthly.length === 0)
+  ) {
+    parts = await readBoardParts(studentId, now);
+  }
+
+  const { student, daily, weekly, monthly, todayXp } = parts;
+
   const comboDays = effectiveComboDays(
-    (student as any)?.combo_days ?? 0,
-    (student as any)?.combo_last_date ?? null,
+    student?.combo_days ?? 0,
+    student?.combo_last_date ?? null,
     now,
   );
 
@@ -346,18 +417,8 @@ export async function getArenaQuestBoard(
     weeklyLabel: questPeriodLabel("weekly", now),
     monthlyLabel: questPeriodLabel("monthly", now),
     remainingXp,
-    multiplier: xpMultiplier((student as any)?.streak ?? 0, comboDays),
+    multiplier: xpMultiplier(student?.streak ?? 0, comboDays),
   };
-}
-
-export async function countClaimableQuests(
-  studentId: string,
-  now: Date = new Date(),
-  release = true,
-): Promise<number> {
-  const board = await getArenaQuestBoard(studentId, now, { release });
-  return [...board.daily, ...board.weekly, ...board.monthly].filter((quest) => quest.claimable)
-    .length;
 }
 
 export interface ClaimQuestResult {
@@ -381,7 +442,9 @@ export interface ClaimQuestState {
 
 /**
  * Pays a finished quest exactly once. The claim is guarded by `completed = 0`
- * and the row must carry a `quest_key`, so the old fixed quests are inert.
+ * and the row must carry a `quest_key`, so the old fixed quests are inert. The
+ * completed flag, the XP grant, the combo and the stars all travel inside one
+ * transaction, so an interruption cannot spend a quest without paying it.
  */
 export async function claimArenaQuest(
   studentId: string,
@@ -392,51 +455,54 @@ export async function claimArenaQuest(
   const table = QUEST_TABLES[kind];
   if (!table) return { ok: false, reason: "Unknown quest type.", xp: 0, stars: 0, banked: 0 };
 
-    const row = (await runSqlOne<{
-          id: string;
-          target: number;
-          reward_xp: number;
-          reward_stars: number;
-          completed: number;
-          period_start: string;
-          period_end: string;
-          quest_key: string;
-        }>(
-      `SELECT id, target, reward_xp, reward_stars, completed, period_start, period_end, quest_key
-         FROM ${table}
-        WHERE id = ? AND student_id = ? AND completed = 0 AND quest_key IS NOT NULL`,
-      [questId, studentId],
-    )) as
-      | {
-          id: string;
-          target: number;
-          reward_xp: number;
-          reward_stars: number;
-          completed: number;
-          period_start: string;
-          period_end: string;
-          quest_key: string;
-        }
-      | undefined;
+  const row = (await runSqlOne<{
+    id: string;
+    target: number;
+    reward_xp: number;
+    reward_stars: number;
+    completed: number;
+    period_start: string;
+    period_end: string;
+    quest_key: string;
+  }>(
+    `SELECT id, target, reward_xp, reward_stars, completed, period_start, period_end, quest_key
+       FROM ${table}
+      WHERE id = ? AND student_id = ? AND completed = 0 AND quest_key IS NOT NULL`,
+    [questId, studentId],
+  )) as
+    | {
+        id: string;
+        target: number;
+        reward_xp: number;
+        reward_stars: number;
+        completed: number;
+        period_start: string;
+        period_end: string;
+        quest_key: string;
+      }
+    | undefined;
 
-    if (!row)
-      return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0, banked: 0 };
+  if (!row)
+    return { ok: false, reason: "That quest is already claimed.", xp: 0, stars: 0, banked: 0 };
 
-    const metric = metricFor(row.quest_key);
-    if (!metric)
-      return {
-        ok: false,
-        reason: "That quest is not one of this period's.",
-        xp: 0,
-        stars: 0,
-        banked: 0,
-      };
+  const metric = metricFor(row.quest_key);
+  if (!metric)
+    return {
+      ok: false,
+      reason: "That quest is not one of this period's.",
+      xp: 0,
+      stars: 0,
+      banked: 0,
+    };
 
-    const progress = await metricValue(studentId, metric, row.period_start, row.period_end);
-    if (progress < row.target) {
-      return { ok: false, reason: "That quest is not finished yet.", xp: 0, stars: 0, banked: 0 };
-    }
+  const progress = await metricValue(studentId, metric, row.period_start, row.period_end);
+  if (progress < row.target) {
+    return { ok: false, reason: "That quest is not finished yet.", xp: 0, stars: 0, banked: 0 };
+  }
 
+  return await withTransaction(async () => {
+    // Re-guarded on the completed flag: a concurrent click that got here first
+    // matches no row, so only one claim can pay.
     const updated = await runSql(
       `UPDATE ${table} SET completed = 1, completed_at = ? WHERE id = ? AND completed = 0 RETURNING id`,
       [toDateTime(now), row.id],
@@ -462,4 +528,5 @@ export async function claimArenaQuest(
       stars: row.reward_stars,
       banked: Math.max(0, grant.scaled - grant.granted),
     };
+  });
 }

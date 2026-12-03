@@ -29,7 +29,9 @@ export async function recordFocusSessionAction(
     };
   }
 
-  const result = recordFocusSession(student.id, minutes);
+  // The write must finish before the paths are revalidated, otherwise the
+  // refreshed pages can render the row this session has not inserted yet.
+  const result = await recordFocusSession(student.id, minutes);
 
   revalidatePath("/focus");
   revalidatePath("/");

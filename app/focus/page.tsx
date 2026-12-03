@@ -3,13 +3,14 @@ import { redirect } from "next/navigation";
 import { ArenaQuestBoardView } from "@/components/arena/quest-board";
 import { FocusTimer } from "@/components/focus/focus-timer";
 import { getAchievementOverview } from "@/lib/achievements";
-import { getArenaQuestBoard } from "@/lib/arena-quests";
+import { getArenaQuestBoard, type ArenaQuestBoard } from "@/lib/arena-quests";
 import {
   DAILY_XP_CAP,
   levelProgress,
   streakMultiplier,
   xpEarnedToday,
 } from "@/lib/award-service";
+import { cachedRead } from "@/lib/read-cache";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
 const TIER_BADGES: Record<string, string> = {
@@ -20,6 +21,30 @@ const TIER_BADGES: Record<string, string> = {
   diamond: "border-violet-300/40 bg-violet-300/10 text-violet-200",
 };
 
+interface FocusPayload {
+  board: ArenaQuestBoard | null;
+  achievements: Awaited<ReturnType<typeof getAchievementOverview>>;
+  todayXp: number;
+}
+
+async function readFocusPayload(studentId: string, hideGame: boolean): Promise<FocusPayload> {
+  // Hidden game elements means no quests and no badge reads: the focus room
+  // just logs sessions. Otherwise everything below is independent, so it all
+  // goes out together.
+  const [board, achievements, todayXp] = await Promise.all([
+    hideGame ? Promise.resolve(null) : getArenaQuestBoard(studentId),
+    hideGame ? Promise.resolve([]) : getAchievementOverview(studentId),
+    xpEarnedToday(studentId),
+  ]);
+
+  return { board, achievements, todayXp };
+}
+
+const loadFocusPayload = (studentId: string, hideGame: boolean) =>
+  cachedRead(`focus:${studentId}:${hideGame ? 0 : 1}`, 30_000, () =>
+    readFocusPayload(studentId, hideGame),
+  );
+
 export default async function FocusPage() {
   const cookieStore = await headers();
   const student = await getStudent(await readSessionCookie(cookieStore.get("cookie")));
@@ -29,13 +54,7 @@ export default async function FocusPage() {
   }
 
   const hideGame = student.hide_game === 1;
-  // Hidden game elements means no quests and no badge checks: the focus room
-  // just logs sessions. Otherwise the Arena board is the only quest board.
-  const [board, achievements, todayXp] = await Promise.all([
-    hideGame ? Promise.resolve(null) : getArenaQuestBoard(student.id),
-    hideGame ? Promise.resolve([]) : getAchievementOverview(student.id),
-    xpEarnedToday(student.id),
-  ]);
+  const { board, achievements, todayXp } = await loadFocusPayload(student.id, hideGame);
   const progress = levelProgress(student.xp);
   const multiplier = streakMultiplier(student.streak);
   const unlockedCount = achievements.filter((badge) => badge.unlockedAt).length;

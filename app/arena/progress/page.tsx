@@ -3,8 +3,9 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { BossCard } from "@/components/arena/boss-card";
 import { MasteryMap, type MasteryTopic } from "@/components/arena/mastery-map";
-import { getBossBoard } from "@/lib/bosses";
+import { getBossBoard, type BossBoardItem } from "@/lib/bosses";
 import { runSql } from "@/lib/db";
+import { cachedRead } from "@/lib/read-cache";
 import { formatDateLabel } from "@/lib/quests";
 import { getStudent, readSessionCookie } from "@/lib/session";
 
@@ -19,6 +20,35 @@ interface TopicRow extends MasteryTopic {
   sheet_id: string;
 }
 
+interface ProgressPayload {
+  bosses: BossBoardItem[];
+  sheets: SheetRow[];
+  topics: TopicRow[];
+}
+
+/** All three reads still run in parallel; the result is reused across visits. */
+async function readProgress(studentId: string): Promise<ProgressPayload> {
+  const [bosses, sheets, topics] = await Promise.all([
+    getBossBoard(studentId),
+    runSql<SheetRow>(
+      "SELECT id, subject, title, exam_date FROM sheets WHERE student_id = ? ORDER BY created_at DESC",
+      [studentId],
+    ) as Promise<SheetRow[]>,
+    runSql<TopicRow>(
+      `SELECT t.id, t.sheet_id, t.title, t.status
+         FROM topics t
+         JOIN sheets s ON s.id = t.sheet_id
+        WHERE s.student_id = ?
+        ORDER BY t.id ASC`,
+      [studentId],
+    ) as Promise<TopicRow[]>,
+  ]);
+  return { bosses, sheets, topics };
+}
+
+const loadProgress = (studentId: string) =>
+  cachedRead(`arena-progress:${studentId}`, 30_000, () => readProgress(studentId));
+
 export default async function ArenaProgressPage() {
   const cookieStore = await headers();
   const student = await getStudent(await readSessionCookie(cookieStore.get("cookie")));
@@ -27,21 +57,7 @@ export default async function ArenaProgressPage() {
     redirect("/");
   }
 
-  const [bosses, sheets, topics] = await Promise.all([
-    getBossBoard(student.id),
-    runSql<SheetRow>(
-      "SELECT id, subject, title, exam_date FROM sheets WHERE student_id = ? ORDER BY created_at DESC",
-      [student.id],
-    ) as Promise<SheetRow[]>,
-    runSql<TopicRow>(
-      `SELECT t.id, t.sheet_id, t.title, t.status
-         FROM topics t
-         JOIN sheets s ON s.id = t.sheet_id
-        WHERE s.student_id = ?
-        ORDER BY t.id ASC`,
-      [student.id],
-    ) as Promise<TopicRow[]>,
-  ]);
+  const { bosses, sheets, topics } = await loadProgress(student.id);
 
   const topicsBySheet = new Map<string, MasteryTopic[]>();
   for (const topic of topics) {

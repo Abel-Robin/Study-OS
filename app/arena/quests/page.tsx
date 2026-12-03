@@ -1,8 +1,14 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { ArenaQuestBoardView } from "@/components/arena/quest-board";
-import { getArenaQuestBoard } from "@/lib/arena-quests";
+import { getArenaQuestBoard, type ArenaQuestBoard } from "@/lib/arena-quests";
+import { cachedRead } from "@/lib/read-cache";
 import { getStudent, readSessionCookie } from "@/lib/session";
+
+const loadBoard = (studentId: string) =>
+  cachedRead<ArenaQuestBoard>(`quests:${studentId}`, 30_000, () =>
+    getArenaQuestBoard(studentId),
+  );
 
 export default async function ArenaQuestsPage() {
   const cookieStore = await headers();
@@ -12,7 +18,7 @@ export default async function ArenaQuestsPage() {
     redirect("/");
   }
 
-  const board = await getArenaQuestBoard(student.id);
+  const board = await loadBoard(student.id);
 
   return <ArenaQuestBoardView board={board} />;
 }

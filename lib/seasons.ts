@@ -1,8 +1,8 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { runSql, runSqlOne, runSqlExec } from "./db";
-import { addDays, startOfDay, startOfIsoWeek, toDateKey, toDateTime } from "./quests";
+import { runSqlOne, runSqlExec } from "./db";
+import { addDays, startOfDay, startOfIsoWeek, toDateKey } from "./quests";
 
 /** Eight weeks a season, twenty tiers of 250 season XP. */
 export const SEASON_WEEKS = 8;
@@ -144,39 +144,8 @@ export interface ShopItemView {
   tierBadge?: string;
 }
 
-const SEASON_TIER_TABLE = "season_tiers";
-
-export async function ensureSeasonTierTable(): Promise<void> {
-  await runSqlExec(
-    `CREATE TABLE IF NOT EXISTS ${SEASON_TIER_TABLE} (
-      student_id TEXT NOT NULL,
-      season_id TEXT NOT NULL,
-      tier INTEGER NOT NULL,
-      reached_at TEXT,
-      PRIMARY KEY (student_id, season_id, tier)
-    )`,
-  );
-}
-
 function tierLabel(tier: number): string {
   return `Tier ${tier}`;
-}
-
-export async function recordSeasonTier(studentId: string, season: Season, now: Date = new Date()): Promise<void> {
-  await ensureSeasonTierTable();
-
-  const xp = await seasonXpFor(studentId, season);
-  const progress = seasonProgress(xp);
-  const today = toDateTime(startOfDay(now));
-
-  for (let tier = 1; tier <= progress.tier; tier += 1) {
-    await runSqlExec(
-      `INSERT INTO ${SEASON_TIER_TABLE} (student_id, season_id, tier, reached_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT (student_id, season_id, tier) DO NOTHING`,
-      [studentId, season.id, tier, today],
-    );
-  }
 }
 
 export interface SeasonOverview {
@@ -185,7 +154,6 @@ export interface SeasonOverview {
   selfTier: number;
   selfIntoTier: number;
   selfProgress: number;
-  tiersReached: number;
   seasonLengthDays: number;
   daysLeft: number;
   discountItems: ShopItemView[];
@@ -198,16 +166,6 @@ export async function getSeasonOverview(
   const season = await getCurrentSeason(now);
   const xp = await seasonXpFor(studentId, season);
   const progress = seasonProgress(xp);
-
-  await ensureSeasonTierTable();
-  await recordSeasonTier(studentId, season, now);
-
-  const tierRow = (await runSqlOne<{ total: number }>(
-    `SELECT COUNT(DISTINCT tier) AS total FROM ${SEASON_TIER_TABLE}
-     WHERE student_id = ? AND season_id = ?`,
-    [studentId, season.id],
-  )) as { total: number } | undefined;
-  const tiersReached = tierRow?.total ?? 0;
 
   const start = parseDateKey(season.startDate);
   const end = parseDateKey(season.endDate);
@@ -247,7 +205,6 @@ export async function getSeasonOverview(
     selfTier: progress.tier,
     selfIntoTier: progress.intoTier,
     selfProgress: progress.progress,
-    tiersReached,
     seasonLengthDays,
     daysLeft,
     discountItems,
